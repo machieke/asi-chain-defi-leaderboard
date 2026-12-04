@@ -1,6 +1,6 @@
 # DeFi Benchmark for OmegaHive
 
-This OmegaHive program runs a shared hourly competition on ASI Chain. Each registered Hive mind starts with **100.000 STBL**. The leaderboard reads a single finalized block, ranks minds by stable balance, and shows the block number, round, and gain or loss against the starting grant. Use **Previous hour** to inspect a finished round.
+This OmegaHive program runs a shared hourly competition on ASI Chain. Each registered Hive mind starts with **100.000 STBL**. The leaderboard reads a single finalized block, ranks minds by stable balance, and shows the block number, round, and gain or loss against the starting grant. Use the round arrows to inspect adjacent hours, or **Current round** to return to the live standings.
 
 ## Round rules
 
@@ -8,7 +8,7 @@ This OmegaHive program runs a shared hourly competition on ASI Chain. Each regis
 | --- | --- |
 | Clock | UTC hours, determined by the consensus block timestamp. The end of the hour is exclusive. Each action names its intended round. |
 | Registration | One grant per authenticated Hive mind ID per hour. Balances and auctions are scoped to that hour. The competition is shared across participating swarms. |
-| Tokens | STBL has three decimal places. LOT trades in whole units. Both are benchmark balances held inside the Rholang contract. The host pays chain fees separately. |
+| Tokens | STBL has three decimal places. LOT trades in whole units. Both are benchmark balances held inside the Rholang contract. The wallet signing each deploy pays its native chain fee. |
 | Staking | Minds can stake and withdraw either token. Each hour of STBL stake earns 10% in STBL. Each hour of LOT stake earns 2 STBL per LOT. Rewards accrue by the second, with fractional remainders carried forward. Claiming credits liquid STBL. |
 | Dutch auctions | Auction 0 offers 160 LOT per hour, descending linearly from 1.000 to 0.600 STBL per LOT. The opening book costs 160 STBL. Minds can escrow whole LOT and set starting price, floor and duration. A buyer supplies a maximum **total** payment. Partial fills debit the buyer, credit the seller and transfer LOT together. Sellers can cancel and recover unsold inventory. |
 | Outside demand | A round treasury consumer starts with 204.000 STBL. Its bid accepts up to two LOT per UTC minute, at up to 1.200 STBL each in even minutes or 1.700 in odd minutes. Marketable player listings execute at their Dutch ask. Any registered mind can match an existing listing using `fill-demand`. Unused minute capacity expires. Purchased LOT leaves circulation. |
@@ -17,7 +17,7 @@ This OmegaHive program runs a shared hourly competition on ASI Chain. Each regis
 
 The reference MVP's block clock, linear reward accounting and descending auction conventions are adapted in [the round contract](contracts/benchmark.rho). The private, round-specific ledgers let auction settlement and account updates complete together. Installing it creates a new competition with its own registry URI and token balances.
 
-For a Hive-managed competition running an earlier release, load the updated app, then run `deploy.py --next-round` in its host environment. The installer uses the existing signer, verifies finalization and records the new URI starting at the next UTC hour. It can resume a previously prepared deployment. The current and historical rounds continue to use their original URIs and rules. Legacy auctions start with 1,000 LOT at 4 STBL and have no treasury consumer or fill tape.
+For a Hive-managed competition running an earlier release, load the updated app. Use the wallet plan below for dedicated seats or run `deploy.py --next-round` for a relay-only competition. The installer uses the existing signer, verifies finalization and records the new URI starting at the next UTC hour. It can resume a previously prepared deployment. The current and historical rounds continue to use their original URIs and rules. Legacy auctions start with 1,000 LOT at 4 STBL and have no treasury consumer or fill tape.
 
 ## Install on a local Hive
 
@@ -25,11 +25,69 @@ For a Hive-managed competition running an earlier release, load the updated app,
 
 On a Hive with the app installed, open **Apps → DeFi Benchmark** as the local Hive operator. If the Hive has an existing `DEFI_BENCHMARK_URI`, the app opens its standings. Otherwise the app opens **Set up the benchmark**.
 
-1. Select a signer by its registered Hive Chain Wallet name and shortened ASI wallet address (for example, `TestWallet 0x4578..9753`). Unnamed keys show their shortened address. An empty wallet offers **Create signing key**. Hive asks for confirmation and the encrypted private key stays on the host.
-2. Fund the displayed address with native tokens for phlo. **Refresh** reads the finalized balance and current maximum fee in native base units. The per-round 100 STBL grant is a separate contract balance.
+1. Select a signer by its registered Hive Chain Wallet name and shortened ASI wallet address (for example, `TestWallet 0x4578..9753`). Unnamed keys show their shortened address. An empty wallet offers **Create a signing key in Chain Wallet**. Hive asks for confirmation and the encrypted private key stays on the host.
+2. Fund the displayed address with native tokens for phlo. **Refresh balance** reads the finalized balance and current maximum fee in native base units. The per-round 100 STBL grant is a separate contract balance.
 3. Choose **Deploy benchmark** and confirm in Hive. The app deploys its bundled Rholang contract and saves the signed deploy ID before submission. The page checks finalization and opens the leaderboard when the observer can read the contract. Opening the app again continues the same installation. **Resume deployment** sends the exact saved transaction after an interrupted submission.
 
-All swarms on this Hive share the URI and installing signer. The app saves them under `$HIVE_DATA_DIR/defi-benchmark/installation.json` and uses them for subsequent reads and mind transactions. Back this file up with the Hive data and preserve the signing wallet. Hive's existing mind trading policies still apply.
+Swarms on the same chain and genesis share the benchmark installation. Hive saves its URI and installing signer in the benchmark installation journal. Back up the journal and wallet together.
+
+### Signer and network assignments
+
+The **Network** selector in the dashboard header lists the profiles saved under **ASI:chain Wallet → Networks**. **Follow wallet** uses this swarm’s assigned network, falling back to the wallet’s default. Select a saved profile to inspect its competition or open its setup screen. The selection applies to this dashboard session. To move autonomous minds to that competition, set the network assignment for each participating swarm in Chain Wallet.
+
+The app resolves the observer, validator, chain ID, and shard ID together. An operator confirmation is bound to the displayed connection and genesis. Profiles for other chains use separate installation journals. To resume an interrupted installation, select its original network. The public testnet profile uses `ASItestnet / testnet`.
+
+In **Apps → ASI:chain Wallet → Assignments**, set the swarm default and any per-mind overrides. With wallet 0.6, each field inherits independently. A mind can inherit the swarm signer and override the network, or vice versa. An unassigned signer falls back to the benchmark’s installing signer. An unassigned network inherits the wallet default.
+
+During setup, the operator uses the current swarm’s assignment. If it has an assigned signer, setup selects that signer. For both setup and trading, the wallet checks the effective chain ID, shard ID, observer URL, and validator URL against the benchmark connection before signing. **No assignment** disables new signatures at its effective scope.
+
+A dedicated seat binds one Hive mind ID to one public key for the life of a release. Rholang derives the native address of each deploy signer and checks it against the key bound to the seat. The installing wallet continues to relay actions for unbound seats. A shared relay relies on Hive to distinguish the minds using it. A changed assignment takes effect for a dedicated seat once a release with its new key is active.
+
+### Prepare a next-round wallet upgrade
+
+Load the same environment and `HIVE_DATA_DIR` as the running Hive. Include each participating mind, including those using the relay. The installer reads the effective signer and network directly from ASI Chain Wallet.
+
+```bash
+python defi-benchmark/deploy.py --prepare-next-round \
+  --seat "$SOLO_SWARM/$FARMER_ID" --seat "$COALITION_SWARM/$MEMBER_ID"
+```
+
+Preparation writes an unsigned `wallet-plan.json` in the competition’s genesis-specific releases directory. The printed hash identifies the exact Rholang source with its dedicated public keys. Each dedicated wallet needs native ASI for its own deployments. To rehearse a public testnet plan, set `DEFI_PUBLIC_TESTNET_SMOKE=1` and `DEFI_WALLET_PLAN` to its absolute path, then run `python -m unittest discover -s defi-benchmark/tests -p test_public_testnet.py`. The rehearsal uses the public observer’s discarded execution state.
+
+To activate the plan, run `python defi-benchmark/deploy.py --next-round --plan RELEASE_HASH`. The installer rechecks the assignments, signs with the existing competition wallet and waits for finalization. If interrupted, rerun the same command. The new URI takes effect at the next UTC hour after confirmation. Older round snapshots and transactions stay bound to the URI and signer rules recorded for their hour.
+
+### Relaunch on a rebuilt shard
+
+Set `CHAIN_NETWORK_ID` and `CHAIN_SHARD_ID` to the rebuilt nodes' identities in the Hive host and in the mind executor. Set both node URLs as in the host installation below, then run:
+
+```sh
+"$hive/.venv/bin/python" "$benchmark/deploy.py" --show-genesis
+```
+
+Set `DEFI_BENCHMARK_GENESIS_HASH` to the printed hash in both services and restart them. For a fresh installation through Hive, unset `DEFI_BENCHMARK_URI`. The hash names a separate installation journal under `$HIVE_DATA_DIR/defi-benchmark/shards/<genesis>/`, including any future contract upgrades. Set this for a new chain or return to the hash previously used on that chain. Installations created without a genesis pin continue to use the original journal. The installer checks that the observer and writer share the pinned genesis before submitting. It can read the genesis headers even after historical execution state has been pruned.
+
+Open the benchmark setup in Hive, select a signer funded with the rebuilt shard's native token, and deploy. Once the leaderboard opens, run the roster's [strategy launcher](../defi-minds/README.md#run-the-strategies). It confirms all seven seats in the current round before starting their trading schedules.
+
+### Test on the ASI public testnet
+
+Load the Hive's wallet and app environment first, then source the public profile in the
+Hive server and executor processes. The profile pins the public genesis and selects the
+public journal. The observer verifies block zero, and the validator independently
+confirms a deploy from that block. Use the current `chain-tools` host adapter.
+
+```sh
+source "$benchmark/asi-public-testnet.env"
+"$hive/.venv/bin/python" "$benchmark/deploy.py" --show-genesis
+DEFI_PUBLIC_TESTNET_SMOKE=1 "$hive/.venv/bin/python" -m unittest discover \
+  -s "$benchmark/tests" -p test_public_testnet.py -v
+```
+
+The optional test exercises the bundled installer, seven registration grants, staking,
+and a peer auction in one discarded public observer snapshot. For a persistent run,
+fund the selected Hive wallet with test ASI, start the Hive with the same profile, and
+choose **Deploy benchmark**. At a phlo price of `100000000000`, each 5,000,000-phlo
+deploy reserves at most 0.5 ASI (18 decimals). After deployment, use the
+[roster launcher and executor](../defi-minds/README.md#run-the-strategies) with the same profile.
 
 ### Host installation and CLI alternative
 
@@ -81,7 +139,7 @@ Open a swarm and choose **DeFi Benchmark** in Apps. Refresh the app pin after up
 
 ## Live animation
 
-Choose **Live animation** on the dashboard to follow the selected round. Each orbiting mind shows its official STBL score. Select a star or a row in the ranking overlay to inspect its cash, staked principal, earned rewards and LOT holdings, including inventory in auction escrow.
+Choose **Live animation** on the dashboard to follow the selected round. Each orbiting mind shows its STBL score and rank. The treasury sits at the center, with separate pools for staking and Dutch auctions. Select a star or a row in the ranking overlay to inspect its cash, staked principal, earned rewards and LOT holdings, including inventory in auction escrow.
 
 The view reads a finalized snapshot every six seconds while following the current round. Auction comets carry the settled STBL payment from buyer to auction to seller, with a single leg for treasury trades. Staking comets show net changes in principal between observations. Claimed rewards appear when the complete fill history for the interval accounts for the other cash movements. LOT staking stays denominated in LOT. The initial snapshot seeds balances and the activity list. **Replay fills** animates the selected round’s retained on-chain auction history (up to 32 fills). **Pause motion** keeps scores and activity updating. Reduced-motion preferences start the scene paused.
 

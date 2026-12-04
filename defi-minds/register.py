@@ -97,6 +97,12 @@ def unique(rows, name):
 
 
 def provision(hive):
+    with (hive.data / "defi-provision.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _provision(hive)
+
+
+def _provision(hive):
     groups = {}
     rows = hive.admin("swarms")
     agents = hive.admin("agents")
@@ -159,13 +165,18 @@ def players(hive, reader, board):
     return {row["id"]: row for row in rows}
 
 
-def register(hive, mind, hour):
-    result = hive.act(mind, "register", {"round": hour}, f"roster-register-{hour}-{mind.id}")
+def round_key(hour, genesis):
+    return f"{genesis[:24]}-{hour}" if genesis else str(hour)
+
+
+def register(hive, mind, hour, genesis=None):
+    scope = {"genesis": genesis} if genesis else {}
+    result = hive.act(mind, "register", {"round": hour, **scope}, f"roster-register-{round_key(hour, genesis)}-{mind.id}")
     deploy = expect(result, "started", f"register {mind.name}")["receipt"]["id"]
     print(f"{mind.name}: submitted {deploy}", flush=True)
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
-        receipt = hive.act(mind, "receipt", {"deploy": deploy})
+        receipt = hive.act(mind, "receipt", {"deploy": deploy, **scope})
         if receipt.get("status") != "started":
             expect(receipt, "done", f"register {mind.name} {deploy}")
             if receipt["receipt"]["state"] != "committed" or receipt["message"] != "ok":
@@ -182,7 +193,7 @@ def enter_round(hive, minds, initial):
     for mind in minds:
         if mind.id not in existing:
             try:
-                register(hive, mind, hour)
+                register(hive, mind, hour, initial.get("genesis"))
             except RuntimeError:
                 # An awake mind may have entered independently while the roster was being processed.
                 board = standings(hive, reader, {"round": hour})
@@ -191,7 +202,7 @@ def enter_round(hive, minds, initial):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         board = standings(hive, reader)
-        if board["round"] != hour:
+        if board["round"] != hour or board.get("genesis") != initial.get("genesis"):
             return False
         confirmed = players(hive, reader, board)
         if all(m.id in confirmed for m in minds):
@@ -205,6 +216,23 @@ def enter_round(hive, minds, initial):
     raise RuntimeError(f"Finalized standings for round {hour} do not yet contain all roster IDs; rerun to resume")
 
 
+def register_roster(hive, minds, *, expected_genesis=None):
+    with (hive.data / "defi-minds.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        while True:
+            initial = standings(hive, minds[0])
+            if expected_genesis and initial.get("genesis") != expected_genesis:
+                raise ValueError("The active shard changed before registration.")
+            try:
+                if enter_round(hive, minds, initial):
+                    return
+            except RuntimeError:
+                current = standings(hive, minds[0])
+                if current["round"] == initial["round"] and current.get("genesis") == initial.get("genesis"):
+                    raise
+            print("The finalized round or shard changed. Registering the roster together.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=os.environ.get("HIVE_DATA_DIR"),
@@ -213,19 +241,8 @@ def main():
     args = parser.parse_args()
     if args.data_dir is None:
         parser.error("supply --data-dir or HIVE_DATA_DIR")
-    with (args.data_dir / "defi-minds.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        hive = Hive(args.port, args.data_dir)
-        minds = provision(hive)
-        while True:
-            initial = standings(hive, minds[0])
-            try:
-                if enter_round(hive, minds, initial):
-                    return
-            except RuntimeError:
-                if standings(hive, minds[0])["round"] == initial["round"]:
-                    raise
-            print("The finalized chain entered a new hour. Registering the roster together.", flush=True)
+    hive = Hive(args.port, args.data_dir)
+    register_roster(hive, provision(hive))
 
 
 if __name__ == "__main__":

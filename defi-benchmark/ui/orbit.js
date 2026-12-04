@@ -3,7 +3,7 @@ const get = id => document.getElementById(id);
 const canvas = get('orbit-sky'), ctx = canvas.getContext('2d');
 const tau = Math.PI * 2;
 const ink = {stake:'#71e5ce', auction:'#ffbf79', grant:'#c9baff'};
-const palette = ['#a3b5ff','#f1a1cb','#8ae0bf','#ffbd8c','#a2d9f4','#c9a7ff','#ebd288'];
+const mindColor = '#ac9bff', selectedColor = '#78cbff';
 const names = new Map([[stake, 'Staking'], [auction, 'Dutch auctions'], [treasury, 'Round treasury']]);
 const media = matchMedia('(prefers-reduced-motion: reduce)');
 let board = null, active = false, paused = media.matches, replay = false, selected = null;
@@ -102,7 +102,7 @@ function update(next) {
   const assigned = new Set(tracks);
   for (const p of next.players.slice().sort((a, b) => a.id.localeCompare(b.id))) {
     if (!assigned.has(p.id)) {
-      colors.set(p.id, palette[tracks.length % palette.length]);
+      colors.set(p.id, mindColor);
       tracks.push(p.id);
     }
   }
@@ -175,18 +175,22 @@ function ellipse(x,y,rx,ry,tilt,stroke,dotted = false) {
   ctx.beginPath(); ctx.ellipse(x,y,rx,ry,tilt,0,tau);
   ctx.setLineDash(dotted ? [2,6] : []); ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
 }
-function orbitPoint(cx,cy,rx,ry,tilt,angle) {
-  const x = rx*Math.cos(angle), y = ry*Math.sin(angle);
-  return {x:cx + x*Math.cos(tilt)-y*Math.sin(tilt), y:cy+x*Math.sin(tilt)+y*Math.cos(tilt)};
+function edge(a, b, dashed = false) {
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+  ctx.setLineDash(dashed ? [3, 5] : []);
+  ctx.strokeStyle = dashed ? '#75678588' : '#74628888'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.setLineDash([]);
 }
-function beacon(x,y,color,kind) {
-  glow(x,y,18,color); ctx.strokeStyle = color; ctx.lineWidth = 1.25; ctx.beginPath();
-  if (kind === stake) {
-    ctx.moveTo(x,y-6); ctx.lineTo(x+5,y); ctx.lineTo(x,y+6); ctx.lineTo(x-5,y); ctx.closePath();
-  } else {
-    ctx.rect(x-4.5,y-4.5,9,9);
+function star(point, size, color) {
+  glow(point.x, point.y, size, color);
+  disc(point.x, point.y, size * .14, '#fffaff');
+}
+function pool(point, radius, color) {
+  disc(point.x, point.y, radius, '#40324d55');
+  ellipse(point.x, point.y, radius, radius, 0, '#9a88ac99', true);
+  for (const offset of [-1, 1]) {
+    star({x: point.x + offset * radius * .28, y: point.y - offset * radius * .18}, radius * .31, color);
   }
-  ctx.stroke(); disc(x,y,1.7,'#ffffff');
 }
 function comet(event, age) {
   const route = event.path.map(id => spots.get(id));
@@ -207,67 +211,76 @@ function comet(event, age) {
   }
   ctx.globalAlpha = 1;
   const head = position(age); glow(head.x,head.y,11,color); disc(head.x,head.y,2,'#fff');
-  ctx.textAlign='center'; ctx.font='600 11px ui-monospace, monospace'; ctx.lineWidth=3;
-  ctx.strokeStyle='#09121e'; ctx.strokeText(event.amount,head.x,head.y-10);
-  ctx.fillStyle=color; ctx.fillText(event.amount,head.x,head.y-10);
+  const text = event.title + ' · ' + event.amount;
+  ctx.font = '11px "IBM Plex Mono", ui-monospace, monospace';
+  const w = Math.min(width - 6, ctx.measureText(text).width + 14);
+  const x = Math.max(3, Math.min(width - w - 3, head.x - w / 2));
+  const y = Math.max(3, Math.min(height - 25, head.y - 28));
+  ctx.beginPath(); ctx.roundRect(x, y, w, 21, 7);
+  ctx.fillStyle = '#261d2a'; ctx.fill(); ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.fillStyle = color; ctx.fillText(text, x + w / 2, y + 14, w - 8);
 }
+
 function paint() {
   if (!active || !ctx || !width || !height) return;
-  ctx.clearRect(0,0,width,height);
-  // Deterministic stars keep the sky still while the market moves.
-  for (let i=1; i<=130; i++) {
-    const x = ((i*7919 % 997)/997)*width, y=((i*i*83+i*359)%991)/991*height;
-    disc(x,y,i%13===0 ? 1.15 : .65, i%7===0 ? '#a4bac7' : '#486074');
+  ctx.clearRect(0, 0, width, height);
+  if (!board) return;
+  const compact = width < 510;
+  const center = {x: width * (compact ? .5 : .44), y: height * (compact ? .34 : .49)};
+  const radiusX = width * (compact ? .33 : .28);
+  const radiusY = height * (compact ? .23 : .35);
+  const poolRadius = Math.min(51, width * .052, height * .11);
+  const earning = board.players.filter(p => Number(p.staked) > 0 || p.staked_lots > 0).length;
+  spots.set(treasury, center);
+  spots.set(auction, {x: width * (compact ? .28 : .87), y: height * (compact ? .78 : .24)});
+  spots.set(stake, {x: width * (compact ? .74 : .87), y: height * (compact ? .78 : .72)});
+  for (const id of [auction, stake]) {
+    const point = spots.get(id);
+    edge(center, point, true);
+    pool(point, poolRadius, id === stake ? ink.stake : ink.auction);
   }
-  const cx=width*.5, cy=height*.48, rx=Math.max(28,width*.355), ry=height*.31;
-  for (const [scale, tilt] of [[.70,-.17],[.91,.12],[1.04,-.14]]) {
-    ellipse(cx,cy,rx*scale,ry*scale,tilt,'#354455',scale===.70);
+  tracks.forEach((id, i) => {
+    const angle = -Math.PI * .55 + i * tau / tracks.length + elapsed * .011;
+    const point = {x: center.x + radiusX * Math.cos(angle), y: center.y + radiusY * Math.sin(angle)};
+    spots.set(id, point); edge(center, point);
+  });
+
+  star(center, compact ? 29 : 45, mindColor);
+  for (const id of tracks) {
+    const point = spots.get(id);
+    star(point, compact ? 14 : 19, id === selected ? selectedColor : mindColor);
+    if (id === selected) ellipse(point.x, point.y, compact ? 13 : 18, compact ? 13 : 18, 0, selectedColor);
   }
-  ellipse(cx,cy,rx*.52,ry*.53,-.18,'#273847',true);
-  spots.set(treasury,{x:cx,y:cy});
-  spots.set(stake,{x:cx-rx*.5,y:cy+ry*.30});
-  spots.set(auction,{x:cx+rx*.48,y:cy-ry*.39});
-  const treasuryColor='#a6a5ff';
-  glow(cx,cy,64,treasuryColor);
-  ctx.fillStyle='#d9d4ffc8'; ctx.beginPath();
-  ctx.moveTo(cx-21,cy); ctx.quadraticCurveTo(cx-2,cy-1,cx,cy-15);
-  ctx.quadraticCurveTo(cx+2,cy-1,cx+21,cy); ctx.quadraticCurveTo(cx+2,cy+1,cx,cy+15);
-  ctx.quadraticCurveTo(cx-2,cy+1,cx-21,cy); ctx.fill();
-  glow(cx,cy,23,'#dbd5ff'); disc(cx,cy,5,'#fff4ff');
-  ellipse(cx,cy,17,6,-.53,'#bbadf591');
-  const labels = [];
-  function caption(x,y,name,value,color,priority=false) {
-    ctx.textAlign='center'; ctx.font = '600 11px Inter, system-ui, sans-serif';
-    const maxWidth = Math.min(width-12, Math.max(80,width*.33)), w = Math.min(maxWidth, Math.max(ctx.measureText(name).width, value ? value.length*7 : 0))+8;
-    const h = value ? 29 : 16;
-    for (const [dx,offset] of [[0,12],[0,-h-9],[0,26],[0,-h-22],[w*.45,10],[-w*.45,10]]) {
-      const at = Math.min(width-w/2-2,Math.max(w/2+2,x+dx));
-      const top = y + offset, left = at-w/2;
-      if (top<0 || top+h>height || labels.some(b=>left<b.x+b.w && left+w>b.x && top<b.y+b.h && top+h>b.y)) continue;
-      labels.push({x:left,y:top,w,h});
-      ctx.fillStyle = priority ? '#f1f3ff' : '#d6e2eb'; ctx.fillText(name,at,top+9,maxWidth);
-      if (value) { ctx.font='11px ui-monospace, monospace'; ctx.fillStyle=color; ctx.fillText(value,at,top+23,maxWidth); }
+
+  // Place text after the stars. Try the opposite side when adjacent captions would overlap.
+  const occupied = [];
+  function caption(point, name, detail, offset) {
+    const font = compact ? 10 : 12;
+    ctx.font = '600 ' + font + 'px Inter, system-ui, sans-serif';
+    const nameWidth = ctx.measureText(name).width;
+    ctx.font = (font - 1) + 'px "IBM Plex Mono", ui-monospace, monospace';
+    const w = Math.min(width * (compact ? .48 : .30), Math.max(nameWidth, ctx.measureText(detail).width) + 8);
+    const x = Math.max(2, Math.min(width - w - 2, point.x - w / 2));
+    const h = font * 2 + 8;
+    for (const dy of [offset, -offset - h, offset + h, -offset - 2 * h]) {
+      const y = point.y + dy;
+      if (y < 0 || y + h > height || occupied.some(b => x < b.x+b.w && x+w > b.x && y < b.y+b.h && y+h > b.y)) continue;
+      occupied.push({x,y,w,h});
+      ctx.textAlign = 'center'; ctx.font = '600 ' + font + 'px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#f4f2f8'; ctx.fillText(name, x + w/2, y + font, w - 4);
+      ctx.font = (font - 1) + 'px "IBM Plex Mono", ui-monospace, monospace'; ctx.fillStyle = '#c0b5cd';
+      ctx.fillText(detail, x + w/2, y + 2 * font + 4, w - 4);
       break;
     }
   }
-  caption(cx,cy,'Round treasury',null,treasuryColor,true);
-  for (const [id, color] of [[stake,ink.stake],[auction,ink.auction]]) {
-    const {x,y}=spots.get(id); beacon(x,y,color,id); caption(x,y,names.get(id),null,color,true);
-  }
-  const players = new Map((board?.players || []).map(p=>[p.id,p]));
-  tracks.forEach((id,i) => {
-    const level = i%3, scale = [.70,.91,1.04][level], tilt = [-.17,.12,-.14][level];
-    const angle = -Math.PI*.78 + i * tau/Math.max(1,tracks.length) + elapsed*(.012+level*.0015);
-    const pos=orbitPoint(cx,cy,rx*scale,ry*scale,tilt,angle);
-    spots.set(id,pos);
-    const color=colors.get(id); glow(pos.x,pos.y,15,color); disc(pos.x,pos.y,3.3,color); disc(pos.x,pos.y,1.35,'#fbfffe');
-    if (id===selected) ellipse(pos.x,pos.y,8,8,0,color);
-  });
-  const ordered = selected ? [selected,...tracks.filter(id=>id!==selected)] : tracks;
-  for (const id of ordered) {
-    const mind=players.get(id), point=spots.get(id);
-    if (point && mind) caption(point.x,point.y,mind.name,'$'+mind.score,colors.get(id));
-  }
+  caption(center, names.get(treasury), compact ? '100 STBL entry' : 'Round #' + board.round + ' · 100 STBL entry', compact ? 14 : 25);
+  caption(spots.get(auction), names.get(auction), [board.auction_count != null && board.auction_count + ' auctions',
+    board.fill_count != null && board.fill_count + ' fills'].filter(Boolean).join(' · '), poolRadius + 6);
+  caption(spots.get(stake), names.get(stake), earning === 1 ? '1 mind earning rewards' : earning + ' minds earning rewards', poolRadius + 6);
+  const labelMind = mind => caption(spots.get(mind.id), mind.name, '$' + mind.score + ' · #' + String(mind.rank).padStart(2, '0'), compact ? 8 : 15);
+  const current = board.players.find(p => p.id === selected);
+  if (current) labelMind(current);
+  board.players.forEach(p => { if (p !== current) labelMind(p); });
   flights = flights.filter(f=>elapsed-f.start < 2.25);
   for (const f of flights) if (elapsed>=f.start) comet(f.event,(elapsed-f.start)/2.25);
   if (replay && !flights.length) { replay=false; controls(); }

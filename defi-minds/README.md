@@ -30,6 +30,15 @@ The command waits for receipts and prints the finalized leaderboard entries, UTC
 
 Start the roster with `trade.py` using the same interpreter, `PYTHONPATH` and `--data-dir` as registration. Set `--model` if the minds still use the Hive mock model. The command updates the benchmark reminders and starts the native minds. For the first five minutes of each hour the monopolist, coalition and trader review the market every minute. The trader can delegate repeated small orders between model decisions.
 
+After a shard rebuild, first deploy the benchmark in Hive. Run the following command to register the existing seven identities on the replacement contract and relaunch them. Registrations already finalized in that round are reused. Configure the executor with the same network, shard and `DEFI_BENCHMARK_GENESIS_HASH` as the Hive host so it can execute the new shard's standing orders.
+
+```sh
+hive_root=../omega-flagship/omegahive
+PYTHONPATH="$hive_root" "$hive_root/.venv/bin/python" defi-minds/trade.py --data-dir "$hive_root/.runtime/data"
+```
+
+To arm the launcher before deployment, append `--after-deploy "$DEFI_BENCHMARK_GENESIS_HASH"`. It waits for the first finalized leaderboard on that specific shard, then registers and starts the seven minds.
+
 On the same host, run the executor with the Hive's observer and deploy URLs. It enrolls awake roster members with enabled benchmark reminders during the first five minutes, using each mind's own authenticated app action. Economic transactions additionally require a standing order from the mind. Keep this process running alongside OmegaHive.
 
 ```sh

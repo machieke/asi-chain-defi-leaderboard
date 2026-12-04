@@ -65,7 +65,7 @@ class ProgramTests(unittest.TestCase):
 
     def test_identity_and_parameters_checked_before_signing(self):
         ctx = SimpleNamespace(actor={"kind": "person", "id": "m1"}, command={"idempotency_key": "one"})
-        with patch.object(program, "Deployer") as signer:
+        with patch.object(program.installation, "deployer") as signer:
             for params in ({"round": 1}, {"round": 1, "mind": "someone-else"}):
                 result = asyncio.run(program.act(ctx, "register", [], params))
                 self.assertEqual(result["status"], "refused")
@@ -74,6 +74,40 @@ class ProgramTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 program.amount(value)
         self.assertEqual(program.amount("0.001"), 1)
+
+    def test_mind_deploy_uses_assignment_and_requires_installing_signer(self):
+        try:
+            from omega_chain_wallet import Wallet
+            from omega_chain_wallet.deploy import prepare_deploy
+        except ModuleNotFoundError:
+            self.skipTest("requires the scoped host wallet")
+        import os
+        import tempfile
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"OMEGA_CHAIN_WALLET_DIR": str(root / "records"),
+                                                  "OMEGA_CHAIN_WALLET_CONFIG_DIR": str(root / "config")}))
+        wallet = Wallet.from_env()
+        wallet.initialize()
+        owner, other = wallet.generate(), wallet.generate()
+        self.enterContext(patch.object(program.installation, "check_genesis"))
+        self.enterContext(patch.object(program.installation, "reconcile", return_value={
+            "uri": "rho:id:" + "a" * 54, "signer": owner, "wallet": True}))
+        writer = self.enterContext(patch.object(program.installation, "deployer")).return_value
+        writer.prepare.return_value = {"deployer": owner, "signature": "abc"}
+        ctx = SimpleNamespace(swarm_id="alpha", actor={"kind": "mind", "id": "m", "route": "agent",
+                                                      "swarm_id": "alpha"}, command={"idempotency_key": "one"})
+
+        wallet.assign("alpha", None, other, revision=wallet.assignments("alpha").revision)
+        with self.assertRaisesRegex(ValueError, "required by this contract"):
+            program.submit(ctx, "claim", {"round": 1})
+        writer.prepare.assert_not_called()
+        writer.submit.assert_not_called()
+        wallet.assign("alpha", "m", owner, revision=wallet.assignments("alpha").revision)
+        result = program.submit(ctx, "claim", {"round": 1})
+        self.assertEqual(result["status"], "started")
+        self.assertEqual(writer.prepare.call_args.kwargs, {"wallet_public_key": owner})
+        writer.submit.assert_called_once_with(writer.prepare.return_value)
 
     def test_hive_ui_lock_covers_the_served_bytes(self):
         folder = APP / "ui"

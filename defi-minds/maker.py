@@ -10,9 +10,11 @@ import sqlite3
 import sys
 import time
 
-from omega_chain_deploy import Deployer
-from chain_observer import ChainError, ObserverClient
-from register import Hive, Mind, current_token, roster
+from chain_observer import ChainError
+from register import Hive, Mind, current_token, roster, round_key
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "defi-benchmark"))
+import installation
 
 RESERVE = Decimal("20")
 TICK_SECONDS = 8
@@ -51,11 +53,11 @@ def next_order(quote, order):
     return None
 
 
-def active_order(db, principal, action, hour):
+def active_order(db, principal, action, hour, genesis=None):
     return db.execute("SELECT id,result FROM program_actions WHERE principal=? AND program='defi-benchmark' "
                       "AND action=? AND status='done' AND json_extract(result,'$.status')='done' "
-                      "AND json_extract(result,'$.detail.round')=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                      (principal, action, hour)).fetchone()
+                      "AND json_extract(result,'$.detail.round')=? AND json_extract(result,'$.detail.genesis') IS ? "
+                      "ORDER BY created_at DESC, rowid DESC LIMIT 1", (principal, action, hour, genesis)).fetchone()
 
 
 def next_key(db, node, principal, prefix, limit, observed_block):
@@ -94,13 +96,15 @@ def opening_buy(quote, order):
         return "buy", {"auction": "0", "quantity": size, "max_payment": str(price * size)}
 
 
-def run_mind(db, hive, node, agent, hour, opening):
+def run_mind(db, hive, node, agent, hour, opening, genesis=None):
     principal = "agent:" + agent["id"]
+    target = {"round": hour, **({"genesis": genesis} if genesis else {})}
+    scope = round_key(hour, genesis)
     orders = {}
     for kind in ("opening-order", "maker-order"):
         if kind == "opening-order" and not opening:
             continue
-        row = active_order(db, principal, kind, hour)
+        row = active_order(db, principal, kind, hour, genesis)
         if row:
             order = json.loads(row["result"])["detail"]
             if order.get("quantity", order.get("limit")):
@@ -114,12 +118,12 @@ def run_mind(db, hive, node, agent, hour, opening):
     if response.get("status") != "done":
         return
     quote = response["detail"]
-    if quote["round"] != hour or not quote["demand"]:
+    if quote.get("genesis") != genesis or quote["round"] != hour or not quote["demand"]:
         return
     if not quote["me"] and enroll:
-        key = next_key(db, node, principal, f"executor-registration-{hour}-{mind.id}-", 3, int(quote["block"]))
+        key = next_key(db, node, principal, f"executor-registration-{scope}-{mind.id}-", 3, int(quote["block"]))
         if key:
-            result = hive.act(mind, "register", {"round": hour}, key)
+            result = hive.act(mind, "register", target, key)
             print(datetime.now(UTC).isoformat(), mind.name, key, "register", result.get("status"), flush=True)
         return
     for kind, (record_id, order) in orders.items():
@@ -140,28 +144,28 @@ def run_mind(db, hive, node, agent, hour, opening):
             choice, limit = next_order(quote, order), order["limit"]
         if not choice:
             continue
-        prefix = f"executor-{intent}-{hour}-{mind.id}-"
+        prefix = f"executor-{intent}-{scope}-{mind.id}-"
         key = next_key(db, node, principal, prefix, limit, int(quote["block"]))
         if not key:
             if intent == "opening-offer":
                 continue
             return
         # An instruction can be cancelled or replaced during observation and finality checks.
-        if active_order(db, principal, kind, hour)["id"] != record_id:
+        latest = active_order(db, principal, kind, hour, genesis)
+        if not latest or latest["id"] != record_id:
             return
         if not db.execute("SELECT 1 FROM agents WHERE id=? AND status='awake' AND deleted=0", (mind.id,)).fetchone():
             return
         action, params = choice
-        result = hive.act(mind, action, {"round": hour, **params}, key)
+        result = hive.act(mind, action, {**target, **params}, key)
         print(datetime.now(UTC).isoformat(), mind.name, key, action, params, result.get("status"),
               result.get("receipt", {}).get("id", ""), flush=True)
         return
 
 
-def tick(db, hive, node, observer, seats):
-    block = observer.finalized_block()
-    hour, offset = divmod(int(block["timestamp"]), 3_600_000)
-    rows = db.execute("SELECT a.id,a.name,s.name AS swarm,s.description,"
+def tick(db, hive, seats):
+    connections = {}
+    rows = db.execute("SELECT a.id,a.name,a.swarm_id,s.name AS swarm,s.description,"
                       "substr(a.persona,1,instr(a.persona,char(10))-1) AS marker "
                       "FROM agents a JOIN swarms s ON s.id=a.swarm_id WHERE a.deleted=0 AND a.kind='omega' "
                       "AND a.status='awake' AND a.owner=s.owner AND s.owner='user:operator'").fetchall()
@@ -169,7 +173,20 @@ def tick(db, hive, node, observer, seats):
         if (agent["swarm"], agent["description"], agent["name"], agent["marker"]) not in seats:
             continue
         try:
-            run_mind(db, hive, node, agent, hour, offset < 300_000)
+            swarm = agent["swarm_id"]
+            if swarm not in connections:
+                connections[swarm] = None  # Report an unavailable swarm once per tick.
+                profiles, default = installation.wallet_networks(swarm)
+                if default and default not in profiles:
+                    raise ValueError("The swarm's assigned wallet network is unavailable.")
+                with installation.on_network(profiles.get(default)):
+                    block = installation.observer().finalized_block()
+                    hour, offset = divmod(int(block["timestamp"]), 3_600_000)
+                    connections[swarm] = (installation.deployer(), hour, offset < 300_000, installation.pinned_genesis() or None)
+            if connections[swarm] is None:
+                continue
+            node, hour, opening, genesis = connections[swarm]
+            run_mind(db, hive, node, agent, hour, opening, genesis)
         except (RuntimeError, OSError, sqlite3.Error, ValueError, ChainError) as exc:
             print(agent["name"], str(exc), file=sys.stderr, flush=True)
 
@@ -186,14 +203,12 @@ def main():
         db = sqlite3.connect((args.data_dir / "hive.db").resolve().as_uri() + "?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         hive = Hive(args.port, args.data_dir, operator_login=False)
-        node = Deployer()
-        observer = ObserverClient.from_env()
         seats = {(f"DeFi Benchmark · {coalition or 'Solo'}",
                   f"asi-chain-defi-leaderboard/defi-minds roster ({coalition or 'solo participants'})",
                   name, marker) for coalition, name, marker, _ in roster()}
         while True:
             try:
-                tick(db, hive, node, observer, seats)
+                tick(db, hive, seats)
             except (RuntimeError, OSError, sqlite3.Error, ValueError, ChainError) as exc:
                 print("Maker tick:", str(exc), file=sys.stderr, flush=True)
             time.sleep(TICK_SECONDS)

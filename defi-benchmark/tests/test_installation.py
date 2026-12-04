@@ -1,5 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -22,8 +24,9 @@ class InstallationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.enterContext(patch.dict(os.environ, {"HIVE_DATA_DIR": temp.name, "DEFI_BENCHMARK_URI": "",
+            "OMEGA_CHAIN_WALLET_DIR": temp.name + "/wallet", "OMEGA_CHAIN_WALLET_CONFIG_DIR": temp.name + "/keys",
             "CHAIN_DEPLOY_PUBLIC_KEY": "", "CHAIN_DEPLOY_KEY_FILE": "", "CHAIN_NETWORK_ID": "testnet",
-            "CHAIN_SHARD_ID": "root"}))
+            "CHAIN_SHARD_ID": "root", "DEFI_BENCHMARK_GENESIS_HASH": ""}))
         self.writer = self.enterContext(patch.object(setup, "Deployer")).return_value
         self.writer.prepare.return_value = {"deployer": PUBLIC, "signature": "ab" * 70,
                                             "data": {"phloLimit": 5000000, "phloPrice": "1"}}
@@ -31,7 +34,9 @@ class InstallationTests(unittest.TestCase):
             "address": "test-address", "balance": "6000000"}))
         self.wallet = self.enterContext(patch.object(setup, "wallet")).return_value
         self.wallet.entries.return_value = [(PUBLIC, "TestWallet")]
-        self.admin = SimpleNamespace(actor={"kind": "person", "local_operator": True, "route": "operator"},
+        self.wallet.assignments.return_value.selected.return_value = None
+        self.admin = SimpleNamespace(swarm_id="alpha",
+                                     actor={"kind": "person", "swarm_id": "alpha", "local_operator": True, "route": "operator"},
                                      viewer={"kind": "operator", "local_operator": True, "route": "operator"})
 
     def act(self, action, params=None, ctx=None):
@@ -121,3 +126,32 @@ class InstallationTests(unittest.TestCase):
             setup.reconcile()
         self.assertEqual(setup.read()["phase"], "pending")
         self.writer.submit.assert_called_once()
+
+    def test_rebuilt_shard_uses_a_separate_journal_and_checks_both_nodes(self):
+        old = setup.directory()
+        old.mkdir(parents=True)
+        setup.save({"chain": setup.identity(), "phase": "ready", "uri": URI}, old)
+        old_bytes = (old / "installation.json").read_bytes()
+        genesis = "b" * 64
+        with patch.dict(os.environ, {"DEFI_BENCHMARK_GENESIS_HASH": genesis}), patch.object(setup, "ObserverClient") as cls:
+            reader = cls.from_env.return_value
+            reader.observer, reader.shard_id = "http://reader", "root"
+            self.writer.base, self.writer.shard = "http://writer", "root"
+            def header(address, timeout):
+                value = genesis if address.startswith("http://reader/") else writer_genesis
+                return BytesIO(json.dumps([{"blockInfo": {"shardId": "root", "blockNumber": 0,
+                                    "isFinalized": True, "blockHash": value}}]).encode())
+            writer_genesis = "c" * 64
+            self.writer.http.open.side_effect = header
+            self.assertEqual(setup.read(), {})
+            self.assertEqual(setup.directory(), old / "shards" / genesis)
+            self.assertIn("different genesis", self.act("deploy-benchmark", PARAMS)["message"])
+            self.writer.submit.assert_not_called()
+            writer_genesis = genesis
+            self.assertEqual(setup.check_genesis(discover=True), genesis)
+            self.assertEqual(self.act("deploy-benchmark", PARAMS)["status"], "started")
+            self.assertEqual(setup.read()["chain"]["genesis"], genesis)
+            with patch.dict(os.environ, {"DEFI_BENCHMARK_GENESIS_HASH": "d"*64}):
+                self.assertEqual(setup.read(), {})
+                self.assertIn("Observer genesis changed", self.act("deploy-benchmark", PARAMS)["message"])
+            self.assertEqual((old / "installation.json").read_bytes(), old_bytes)

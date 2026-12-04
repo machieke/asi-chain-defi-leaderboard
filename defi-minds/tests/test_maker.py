@@ -6,7 +6,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from maker import next_order, opening_buy, next_key, run_mind
+from maker import active_order, next_order, opening_buy, next_key, run_mind
+from register import Mind, round_key
+from trade import main as launch, reminder, wait_for_deployment
 
 
 class MakerTest(unittest.TestCase):
@@ -96,3 +98,47 @@ class MakerTest(unittest.TestCase):
         self.assertIsNone(next_key(*args, 3, 12))
         self.assertEqual(next_key(*args, 3, 13), "executor-1-2")
         self.assertIsNone(next_key(*args, 1, 13))
+
+    def test_mandates_and_registration_keys_are_scoped_to_genesis(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE program_actions(id,principal,program,action,status,result,created_at)")
+        a, b = "a" * 64, "b" * 64
+        for n, genesis in enumerate([None, a, b]):
+            detail = {"round": 10}
+            if genesis:
+                detail["genesis"] = genesis
+            row = json.dumps({"status": "done", "detail": detail})
+            db.execute("INSERT INTO program_actions VALUES (?, 'm','defi-benchmark','maker-order','done',?,?)", (n,row,n))
+        for n, genesis in enumerate([None, a, b]):
+            self.assertEqual(active_order(db, "m", "maker-order", 10, genesis)[0], n)
+        self.assertEqual(round_key(10, None), "10")
+        self.assertNotEqual(round_key(10, a), round_key(10, b))
+
+    def test_relaunch_waits_for_a_board_from_the_expected_genesis(self):
+        hive = Mock()
+        genesis = "b" * 64
+        hive.admin.side_effect = [{"items": [{"setup": {"genesis": genesis}}]},
+                                  {"items": [{"board": {"genesis": genesis, "count": 0}}]}]
+        with patch("trade.time.sleep") as sleep:
+            wait_for_deployment(hive, "swarm", genesis)
+            sleep.assert_called_once_with(30)
+        hive.admin.side_effect = [{"items": [{"board": {"genesis": "c"*64}}]}]
+        with self.assertRaisesRegex(ValueError, "different genesis"):
+            wait_for_deployment(hive, "swarm", genesis)
+
+    def test_relaunch_briefs_a_mind_that_woke_during_registration(self):
+        genesis = "b" * 64
+        mind = Mind("farmer", "Farmer", "test")
+        before = {"id": mind.id, "model": "live", "status": "asleep", "swarm_id": "solo"}
+        board = {"items": [{"board": {"genesis": genesis, "round": 1}}]}
+        wake = {"text": reminder("farmer"), "enabled": True, "cron": "*/5 * * * *", "tz": "UTC"}
+        hive = Mock()
+        replies = {"agents": [before], "agents/farmer": {**before, "status": "awake"},
+                   "agents/farmer/wakeups": [wake], "programs/defi-benchmark/view": board,
+                   "agents/farmer/messages": {}}
+        hive.admin.side_effect = lambda path, *args: replies[path]
+        with (patch("trade.Hive", return_value=hive), patch("trade.provision", return_value=[mind]),
+              patch("trade.register_roster"), patch.object(sys, "argv", ["trade", "--data-dir", ".", "--after-deploy", genesis])):
+            launch()
+        self.assertEqual(hive.admin.call_args.args[0], "agents/farmer/messages")

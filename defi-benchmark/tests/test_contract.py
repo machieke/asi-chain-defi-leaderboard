@@ -1,7 +1,7 @@
 """Execute the production contract in an isolated Rholang evaluation.
 
 DEFI_TEST_API points at a disposable F1R3node /api with exploratory deploys.
-Only the block clock and registry wiring are replaced, inside this evaluation.
+The driver controls the block clock and registry wiring inside each evaluation.
 """
 import json
 import os
@@ -63,11 +63,15 @@ class ContractTest(unittest.TestCase):
             if size:
                 steps.append((second, "buy", f'("0", {size}n, {size * 1000}n)', mind, "open", "ok"))
         steps.append((20, "sell", '(12n, 1320n, 1320n, 1800)', "monopoly", "offer", "ok"))
+        # Each exploratory deploy has its own phlo limit. Carry the actual typed book
+        # between short batches, using distinct command keys across checkpoints.
+        checkpoint = self.execute(steps, checkpoint=True)
+        steps = []
         for tick in range(6):
             when = 60 + tick * 120
             steps.extend([(when, "sell", '(2n, 1650n, 1650n, 60)', "trader", f"sell{tick}", "ok"),
                           (when + 5, "buy", '("1", 2n, 2640n)', "trader", f"buy{tick}", "ok")])
-        book, _ = self.execute(steps)
+        book, _ = self.execute(steps, seed=checkpoint)
         self.assertEqual(book["auctions"]["0"]["quantity"], 0)
         self.assertEqual(book["auctions"]["1"]["sold"], 12)
         self.assertEqual(book["demand"]["retired"], 12)
@@ -76,7 +80,25 @@ class ContractTest(unittest.TestCase):
         lot_total = sum(p["lots"] + p["lockedLots"] for p in book["players"].values())
         self.assertEqual(lot_total + book["demand"]["retired"], 160)
 
-    def execute(self, steps):
+    @staticmethod
+    def rho_literal(expr, *, numbered=False):
+        (tag, obj), = expr.items()
+        data = obj["data"]
+        if tag == "ExprMap":
+            fields = []
+            for key, value in data.items():
+                name = json.loads(key) if key.startswith('"') else key
+                # Only the fill ring uses Int keys; auction IDs are numeric strings.
+                literal = str(int(name)) if numbered else json.dumps(name)
+                fields.append(literal + ": " + ContractTest.rho_literal(value, numbered=name == "fills"))
+            return "{" + ", ".join(fields) + "}"
+        if tag == "ExprString":
+            return json.dumps(data)
+        if tag in ("ExprBigInt", "ExprInt"):
+            return str(int(data)) + ("n" if tag == "ExprBigInt" else "")
+        raise AssertionError(f"Unexpected snapshot type {tag}")
+
+    def execute(self, steps, *, seed=None, checkpoint=False):
         body = ('new old, fresh in { api!("snapshot", 0, *old) | api!("snapshot", 1, *fresh) | '
                 'for (@a <- old; @b <- fresh) { out!((a,b)) } }')
         for ts, op, args, mind, key, expected in reversed(steps):
@@ -88,6 +110,9 @@ class ContractTest(unittest.TestCase):
         body = ('new impostor, res in { api!("execute", *impostor, 0, "z", "r", "register", "Z", *res) | '
                 'for (@"Hive signer required" <- res) {' + body + '} }')
         src = SOURCE.read_text().replace('clock(`rho:block:data`)', 'clock, ticks')
+        if seed is not None:
+            src = src.replace('rounds!({}) |', 'new state, receipts in { state!(' + self.rho_literal(seed)
+                              + ') | receipts!({}) | rounds!({0: (*state, *receipts)}) } |', 1)
         start = src.index('  insert!(bundle+')
         src = src[:start] + '  contract clock(ret) = {for (@t <- ticks){ret!(0,t,"")}} | ' + body + '\n}'
         term = 'new out in {' + src + '}'
@@ -96,10 +121,10 @@ class ContractTest(unittest.TestCase):
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=60) as res:
-                values = [decode(v) for v in json.load(res)["expr"]]
+                values = json.load(res)["expr"]
         except urllib.error.HTTPError as exc:
             self.fail(exc.read().decode()[:2000])
         self.assertEqual(len(values), 1)
-        old, fresh = values[0]
-        self.assertIsInstance(old, dict, values)
-        return old, fresh
+        old, fresh = decode(values[0])
+        self.assertIsInstance(old, dict, (old, fresh))
+        return values[0]["ExprTuple"]["data"][0] if checkpoint else (old, fresh)

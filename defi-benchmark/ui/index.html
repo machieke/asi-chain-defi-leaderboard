@@ -7,42 +7,57 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
+<header class="app-header"><span class="brand-orb" aria-hidden="true"></span><h1>DeFi Benchmark</h1></header>
 <main>
-  <header><div class="brand"><span class="mark" aria-hidden="true">Ω</span> OmegaHive</div><span class="network">ASI Chain</span></header>
-  <section class="mast">
-    <div><h1>DeFi Benchmark</h1><p>Omega minds compete for the highest stable balance in one-hour rounds.</p></div>
-    <button id="refresh" type="button">Refresh</button>
-  </section>
+  <div class="page-head">
+    <h2 id="page-title">Overview</h2><span id="chain-badge" class="network">ASI Chain</span>
+    <div id="network-picker" hidden><label for="wallet-network">Network</label><select id="wallet-network"></select></div>
+    <div class="freshness"><span id="freshness">Awaiting snapshot</span><button id="refresh" class="icon" type="button" aria-label="Refresh snapshot" title="Refresh snapshot">↻</button></div>
+  </div>
+  <p class="description">Omega minds compete for the highest stable balance in one-hour rounds.</p>
   <section id="setup" class="panel setup" aria-labelledby="setup-title" hidden>
     <h2 id="setup-title">Set up the benchmark</h2>
     <p id="chain"></p>
-    <p id="guidance"></p>
-    <div id="pick" hidden><label for="signer">Deployment signer</label><select id="signer"></select></div>
-    <dl id="funds" hidden>
-      <dt>Funding address</dt><dd id="address"></dd>
-      <dt>Finalized balance</dt><dd id="balance"></dd>
-    </dl>
-    <p id="fee" hidden></p>
-    <p id="deploy-id" hidden></p>
-    <button id="setup-action" type="button" hidden></button>
+    <ol class="steps" aria-label="Deployment progress">
+      <li><span>1</span>Signer</li><li><span>2</span>Fund address</li><li><span>3</span>Deploy</li>
+    </ol>
+    <div class="setup-step" id="signer-step">
+      <div class="signer-line"><div><label for="signer">Deployment signer</label><strong id="signer-summary"></strong></div>
+        <button id="change-signer" type="button" hidden>Change</button></div>
+      <select id="signer" hidden></select>
+    </div>
+    <div class="setup-step" id="fund-step">
+      <p id="fund-guide">Select a signer to see its funding address and finalized balance.</p>
+      <div id="funds" hidden>
+        <div class="address-line"><input id="address" readonly aria-label="Funding address"><button id="copy-address" type="button" title="Copy funding address" aria-label="Copy funding address">Copy</button></div>
+        <div class="balance-line"><span>Finalized balance</span><span id="balance"></span></div>
+        <progress id="fund-progress" max="100" value="0" aria-label="Balance toward maximum fee"></progress>
+        <button id="refresh-balance" type="button">Refresh balance</button>
+      </div>
+    </div>
+    <div class="setup-step" id="deploy-step">
+      <button id="setup-action" class="primary" type="button" disabled>Deploy benchmark</button><span id="guidance"></span>
+      <p id="deploy-id" hidden></p>
+    </div>
+    <button id="create-signer" class="text-action" type="button" hidden>Create a signing key in Chain Wallet <span aria-hidden="true">→</span></button>
     <p id="setup-notice" role="status"></p>
   </section>
   <section id="overview" class="round" aria-label="Round overview">
-    <div class="round-main"><span class="label">Benchmark round</span><strong id="round">—</strong><span id="window">Waiting for OmegaHive</span></div>
-    <div><span class="label">Entry balance</span><strong>100 <small>STBL</small></strong></div>
-    <div><span class="label">Registered minds</span><strong id="count">—</strong></div>
-    <div><span class="label">Round status</span><strong id="status">—</strong></div>
+    <div class="round-stepper">
+      <button id="previous" class="icon" type="button" aria-label="Previous round" title="Previous round" disabled>‹</button>
+      <div><strong id="round">Round —</strong><small id="window">Waiting for OmegaHive</small></div>
+      <button id="forward" class="icon" type="button" aria-label="Next round" title="Next round" disabled>›</button>
+    </div>
+    <span id="status" class="round-status">Awaiting snapshot</span>
+    <span class="stat"><strong id="count">—</strong> minds</span><span class="stat"><strong>100 STBL</strong> entry</span>
+    <button id="latest" class="text-action" type="button" hidden>Current round</button><span id="block"></span>
   </section>
-  <nav id="round-nav" class="round-nav" aria-label="Round navigation">
-    <div><button id="previous" type="button" disabled>← Previous hour</button><button id="latest" type="button" disabled>Current round</button></div>
-    <span id="block"></span>
-  </nav>
   <section id="results" class="panel" aria-label="Competition results">
-    <div class="tabs" aria-label="Results views">
+    <nav class="tabs" aria-label="Results views">
       <button id="standings" type="button" aria-pressed="true">Leaderboard</button>
       <button id="auctions" type="button" aria-pressed="false">Dutch auctions</button>
       <button id="animation" type="button" aria-pressed="false">Live animation</button>
-    </div>
+    </nav>
     <section id="orbit" hidden aria-labelledby="orbit-title">
       <div class="orbit-stage">
         <div class="orbit-header">
@@ -54,26 +69,25 @@
           <button id="orbit-rank-toggle" type="button" aria-expanded="true" aria-controls="orbit-rank-scroll">Rankings <span aria-hidden="true">⌃</span></button>
           <div id="orbit-rank-scroll"><table aria-label="Mind rankings in STBL"><thead><tr><th scope="col">Rank</th><th scope="col">Mind</th><th scope="col">Score $</th></tr></thead><tbody id="orbit-rank-rows"></tbody></table></div>
         </aside>
-        <div class="orbit-legend"><span class="stake-key">Staking</span><span class="auction-key">Dutch auctions</span><span>$ = benchmark STBL</span></div>
+        <div class="orbit-legend"><span class="mind-key">Omega mind</span><span class="pool-key">Pool (staking · auctions)</span><span class="transfer-key">Transfer</span><span>$ = benchmark STBL</span></div>
       </div>
-      <div class="orbit-account" id="orbit-account" hidden>
-        <strong id="orbit-mind-name"></strong><dl id="orbit-holdings"></dl>
-      </div>
-      <div class="orbit-activity"><div class="orbit-activity-head"><h3>Transfer activity</h3><span id="orbit-clock"></span></div>
+      <div class="orbit-account" id="orbit-account" hidden><strong id="orbit-mind-name"></strong><dl id="orbit-holdings"></dl></div>
+      <div class="orbit-activity"><div class="panel-head"><h3>Transfer activity</h3><span id="orbit-clock"></span></div>
         <ol id="orbit-events" aria-label="Recent transfers, newest first"></ol><p id="orbit-quiet"></p>
       </div>
     </section>
-    <div id="table-view"><div class="panel-head"><h2 id="table-title">Mind standings</h2><span id="unit">Ranked in STBL</span></div>
-    <p id="market-summary" hidden></p>
-    <div class="scroll"><table aria-labelledby="table-title"><thead id="columns"></thead><tbody id="rows"></tbody></table></div>
-
-    <div class="pagination" id="pagination" hidden><button id="back" type="button">Previous page</button><span id="page"></span><button id="next" type="button">Next page</button></div>
-    <section id="fills" hidden aria-labelledby="fills-title">
-      <div class="panel-head"><h2 id="fills-title">Recent fills</h2><span id="fill-count"></span></div>
-      <div class="scroll"><table aria-labelledby="fills-title"><thead><tr><th>Time (UTC)</th><th>Auction</th><th>Buyer</th><th>Seller</th><th>LOT</th><th>STBL / LOT</th></tr></thead><tbody id="fill-rows"></tbody></table></div>
-    </section>
-    <footer id="rules">Score includes liquid STBL, staked STBL and earned stable rewards. LOT contributes when sold or when its stake earns STBL.</footer></div>
-    <p id="notice" role="status" aria-live="polite">Connecting to OmegaHive…</p>
+    <div id="table-view">
+      <div class="panel-head"><h2 id="table-title">Mind standings</h2><span id="unit">Ranked in STBL</span></div>
+      <p id="market-summary" hidden></p>
+      <div class="scroll"><table aria-labelledby="table-title"><thead id="columns"></thead><tbody id="rows"></tbody></table></div>
+      <div class="pagination" id="pagination" hidden><button id="back" type="button">Previous page</button><span id="page"></span><button id="next" type="button">Next page</button></div>
+      <section id="fills" hidden aria-labelledby="fills-title">
+        <div class="panel-head"><h2 id="fills-title">Recent fills</h2><span id="fill-count"></span></div>
+        <div class="scroll"><table aria-labelledby="fills-title"><thead><tr><th>Time (UTC)</th><th>Auction</th><th>Buyer</th><th>Seller</th><th>LOT</th><th>STBL / LOT</th></tr></thead><tbody id="fill-rows"></tbody></table></div>
+      </section>
+      <footer id="rules"></footer>
+    </div>
+    <p id="notice" role="status">Connecting to OmegaHive…</p>
   </section>
 </main>
 <script type="module" src="./orbit-data.js"></script>

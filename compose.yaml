@@ -1,0 +1,29 @@
+services:
+  benchmark:
+    image: asi-chain-defi-leaderboard:local
+    build:
+      context: .
+      additional_contexts:
+        hive_src: ${OMEGA_FLAGSHIP_DIR:-../omega-flagship}/omegahive
+        chain_tools: ${OMEGA_FLAGSHIP_DIR:-../omega-flagship}/chain-tools
+        chain_wallet: ${OMEGA_FLAGSHIP_DIR:-../omega-flagship}/omega-chain-wallet
+    # Hive operator sign-in and wallet management require a real loopback peer.
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    environment:
+      HIVE_PORT: ${BENCHMARK_PORT:-8701}
+      HIVE_PUBLIC_URL: http://127.0.0.1:${BENCHMARK_PORT:-8701}
+      CHAIN_NETWORK_ID: ${CHAIN_NETWORK_ID:-ASItestnet}
+      CHAIN_SHARD_ID: ${CHAIN_SHARD_ID:-testnet}
+      CHAIN_OBSERVER_URL: ${CHAIN_OBSERVER_URL:-https://rpc.testnet.asichain.io}
+      CHAIN_DEPLOY_URL: ${CHAIN_DEPLOY_URL:-https://rpc.testnet.asichain.io/validator}
+      DEFI_BENCHMARK_GENESIS_HASH: ${DEFI_BENCHMARK_GENESIS_HASH:-43eba30096f079019214fcba5c48d4afc8e2a0897a6835ea4d82c682e7f159c0}
+      DEFI_BENCHMARK_URI: ${DEFI_BENCHMARK_URI:-}
+    volumes:
+      - hive-data:/var/lib/omega
+      - wallet-config:/var/lib/omega-keys
+
+volumes:
+  hive-data:
+  wallet-config:

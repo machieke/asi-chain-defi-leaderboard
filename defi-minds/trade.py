@@ -3,8 +3,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import time
 
-from register import Hive, provision, roster
+from register import Hive, provision, register_roster, roster
 
 PREFIX = "[DeFi benchmark market review]"
 OPENING = "0,1,2,3,4,5,7,10,15,20,25,30,35,40,45,50,55,59 * * * *"
@@ -61,11 +63,30 @@ def opening_brief(role, board):
             "turn and check each result. These are bounded instructions for the indicated round.\n" + "\n".join(commands))
 
 
+def wait_for_deployment(hive, swarm_id, genesis):
+    if not re.fullmatch("[0-9a-f]{64}", genesis):
+        raise ValueError("Supply a full, lowercase genesis hash for --after-deploy.")
+    print(f"Waiting for a finalized benchmark on genesis {genesis}.", flush=True)
+    while True:
+        graph = hive.admin("programs/defi-benchmark/view", {"swarm_id": swarm_id})
+        for item in graph["items"]:
+            state = item.get("setup") or item.get("board")
+            if state is None:
+                continue
+            if state.get("genesis") != genesis:
+                raise ValueError("The Hive benchmark targets a different genesis. Check its shard configuration.")
+            if "board" in item:
+                return
+        time.sleep(30)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=os.environ.get("HIVE_DATA_DIR"))
     parser.add_argument("--port", type=int, default=8700)
     parser.add_argument("--model", help="set this inference model for the seven participating minds")
+    parser.add_argument("--after-deploy", metavar="GENESIS",
+                        help="wait for the operator to deploy on this genesis, then register and start the roster")
     args = parser.parse_args()
     if args.data_dir is None:
         parser.error("supply --data-dir or HIVE_DATA_DIR")
@@ -75,6 +96,9 @@ def main():
     roles = {name: marker.split(" / ")[1] for _, name, marker, _ in roster()}
     if any((args.model or agents[m.id]["model"]).startswith("mock/") for m in minds):
         parser.error("select a real inference model with --model or in OmegaHive")
+    if args.after_deploy:
+        wait_for_deployment(hive, agents[minds[0].id]["swarm_id"], args.after_deploy)
+    register_roster(hive, minds, expected_genesis=args.after_deploy)
     for mind in minds:
         agent, role = agents[mind.id], roles[mind.name]
         path = "agents/" + mind.id
@@ -91,10 +115,11 @@ def main():
             hive.admin("wakeups/" + wakes[0]["id"], {**settings, "enabled": True}, method="PATCH")
         elif changed:
             hive.admin(path + "/wakeups", settings)
-        starting = agent["status"] not in ("awake", "starting")
+        # Scheduled minds can wake while deployment and roster registration are pending.
+        starting = hive.admin(path)["status"] not in ("awake", "starting")
         if starting:
             hive.admin(path + "/start", {})
-        if starting or changed:
+        if starting or changed or args.after_deploy:
             view = hive.admin("programs/defi-benchmark/view", {"swarm_id": agent["swarm_id"]})
             board = next(i["board"] for i in view["items"] if i.get("board"))
             hive.admin(path + "/messages", {"text": task + f" The latest finalized round is {board['round']}."

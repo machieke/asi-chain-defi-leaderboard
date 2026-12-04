@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!defi-benchmark/
+!defi-benchmark/*.py
+!defi-benchmark/plugin.json
+!defi-benchmark/requirements.txt
+!defi-benchmark/contracts/
+!defi-benchmark/contracts/*.rho
+!defi-benchmark/ui/
+!defi-benchmark/ui/*
+!defi-benchmark/tests/
+!defi-benchmark/tests/*.py
