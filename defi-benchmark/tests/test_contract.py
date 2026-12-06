@@ -17,6 +17,20 @@ SOURCE = Path(__file__).resolve().parents[1] / "contracts/benchmark.rho"
 
 @unittest.skipUnless(os.getenv("DEFI_TEST_API"), "requires a F1R3node exploratory endpoint")
 class ContractTest(unittest.TestCase):
+    def test_two_wallets_can_use_the_same_hive_id_without_sharing_funds(self):
+        alice, bob = ("wallet-a", "same-id"), ("wallet-b", "same-id")
+        steps = [(0, "register", '"Same name"', bob, "registration", "ok"),
+                 (0, "stake", '("STBL",10000n)', alice, "early", "Register in this round first"),
+                 (0, "register", '"Same name"', alice, "registration", "ok"),
+                 (0, "stake", '("STBL",10000n)', alice, "trade", "ok"),
+                 (0, "register", '"Second grant"', ("wallet-a", "alias"), "another", "Already registered"),
+                 (0, "stake", '("STBL",10000n)', ("wallet-a", "alias"), "trade",
+                  "Wallet already registered to another mind this round")]
+        book, _ = self.execute(steps)
+        self.assertEqual(set(book["players"]), {"wallet-a", "wallet-b"})
+        self.assertEqual(book["players"]["wallet-a"]["cash"], 90000)
+        self.assertEqual(book["players"]["wallet-b"]["cash"], 100000)
+
     def test_two_minds_and_hour_boundary(self):
         steps = [
             (0, "register", '"Alice"', "a", "r", "ok"),
@@ -71,7 +85,8 @@ class ContractTest(unittest.TestCase):
             when = 60 + tick * 120
             steps.extend([(when, "sell", '(2n, 1650n, 1650n, 60)', "trader", f"sell{tick}", "ok"),
                           (when + 5, "buy", '("1", 2n, 2640n)', "trader", f"buy{tick}", "ok")])
-        book, _ = self.execute(steps, seed=checkpoint)
+        checkpoint = self.execute(steps[:6], seed=checkpoint, checkpoint=True)
+        book, _ = self.execute(steps[6:], seed=checkpoint)
         self.assertEqual(book["auctions"]["0"]["quantity"], 0)
         self.assertEqual(book["auctions"]["1"]["sold"], 12)
         self.assertEqual(book["demand"]["retired"], 12)
@@ -102,19 +117,23 @@ class ContractTest(unittest.TestCase):
         body = ('new old, fresh in { api!("snapshot", 0, *old) | api!("snapshot", 1, *fresh) | '
                 'for (@a <- old; @b <- fresh) { out!((a,b)) } }')
         for ts, op, args, mind, key, expected in reversed(steps):
+            wallet, mind = mind if isinstance(mind, tuple) else (mind, mind)
             hour = 1 if key == "new" else 0
             body = (f'new ack in {{ ticks!({ts*1000}) | '
-                    f'api!("execute", *owner, {hour}, "{mind}", "{key}", "{op}", {args}, *ack) | '
+                    f'api!("walletExecute", "{wallet}", {hour}, "{mind}", "{key}", "{op}", {args}, *ack) | '
                     f'for (@v <- ack) {{ if (v == {json.dumps(expected)}) {{ {body} }} '
                     f'else {{ out!(("{key}",v)) }} }} }}')
-        body = ('new impostor, res in { api!("execute", *impostor, 0, "z", "r", "register", "Z", *res) | '
-                'for (@"Hive signer required" <- res) {' + body + '} }')
+        body = ('new impostor, res in { api!("walletExecute", *impostor, 0, "z", "r", "register", "Z", *res) | '
+                'for (@"Invalid wallet seat or command" <- res) {' + body + '} }')
         src = SOURCE.read_text().replace('clock(`rho:block:data`)', 'clock, ticks')
+        # The market scenarios need several identities in one VM evaluation. The public
+        # observer smoke test separately exercises the real deployer-to-vault primitive.
+        src = src.replace('addr(`rho:vault:address`)', 'addr')
         if seed is not None:
             src = src.replace('rounds!({}) |', 'new state, receipts in { state!(' + self.rho_literal(seed)
                               + ') | receipts!({}) | rounds!({0: (*state, *receipts)}) } |', 1)
         start = src.index('  insert!(bundle+')
-        src = src[:start] + '  contract clock(ret) = {for (@t <- ticks){ret!(0,t,"")}} | ' + body + '\n}'
+        src = src[:start] + '  contract addr(@"fromDeployerId", @identity, ret) = {ret!(identity)} | contract clock(ret) = {for (@t <- ticks){ret!(0,t,"")}} | ' + body + '\n}'
         term = 'new out in {' + src + '}'
         req = urllib.request.Request(os.environ["DEFI_TEST_API"] + '/explore-deploy',
                                      data=json.dumps({"term": term}).encode(),

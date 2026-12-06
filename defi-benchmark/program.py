@@ -81,7 +81,7 @@ def round_contract(hour=None):
                 release = market
         if not installation.URI.fullmatch(uri):
             raise ValueError("Invalid round contract URI in the saved upgrade history.")
-    return uri, release.get("delegates", {}), state
+    return uri, release, state
 
 
 def contract_uri(hour=None):
@@ -114,24 +114,42 @@ def units(n):
     return f"{sign}{whole}.{frac:03}"
 
 
-def fetch_round(requested=None):
-    installation.check_genesis()
-    observer = installation.observer()
-    block = observer.finalized_block()
-    ts = int(block["timestamp"]) // 1000
-    current = ts // HOUR
-    hour = current if requested is None else integer(requested, "Round", 0, current)
-    uri = contract_uri(hour)
+def snapshot(uri, hour, block_hash=None):
     term = f'''new out, lookup(`rho:registry:lookup`), ch in {{
       lookup!(`{uri}`, *ch) | for (api <- ch) {{ api!("snapshot", {hour}, *out) }}
     }}'''
-    result = observer.query(term, block_hash=block["blockHash"])
+    result = installation.observer().query(term, block_hash=block_hash)
     if len(result["expr"]) != 1:
         raise ValueError("The benchmark contract is unavailable at the finalized block.")
-    return hour, current, ts, block, decode(result["expr"][0])
+    book = decode(result["expr"][0])
+    if not isinstance(book, dict) or not isinstance(book.get("players"), dict):
+        raise ValueError("The registry URI did not return a benchmark snapshot.")
+    return book
 
 
-def standings(requested=None, page=1, *, trader=None, orbit=False):
+def fetch_round(requested=None):
+    installation.check_genesis()
+    block = installation.observer().finalized_block()
+    ts = int(block["timestamp"]) // 1000
+    current = ts // HOUR
+    hour = current if requested is None else integer(requested, "Round", 0, current)
+    return hour, current, ts, block, snapshot(contract_uri(hour), hour, block["blockHash"])
+
+
+def assigned_public_key(ctx):
+    # Quotes are read-only Hive actions. Read public assignment metadata here;
+    # the wallet enforces personal ownership and the effective network again when signing.
+    actor = getattr(ctx, "actor", None) or {}
+    swarm = getattr(ctx, "swarm_id", None)
+    if not swarm or actor.get("swarm_id") != swarm or actor.get("kind") != "mind" or actor.get("route") != "agent":
+        raise ValueError("Use your authenticated Hive mind for wallet registration.")
+    public = installation.wallet().assignments(swarm).selected(actor["id"])
+    if not public:
+        raise ValueError("Assign a funded signer to your mind in ASI Chain Wallet to enter this competition.")
+    return public
+
+
+def standings(requested=None, page=1, *, trader=None, ctx=None, orbit=False):
     hour, current, ts, block, book = fetch_round(requested)
     end = (hour + 1) * HOUR
     now = min(ts, end)
@@ -141,7 +159,8 @@ def standings(requested=None, page=1, *, trader=None, orbit=False):
         numerator = p["remainder"] + max(0, now - p["updated"]) * (p["staked"] + 20000 * p["lockedLots"])
         pending = p["pending"] + numerator // 36000
         score = p["cash"] + p["staked"] + pending
-        players.append((score, mind, {"id": mind, "name": p["name"], "cash": units(p["cash"]),
+        players.append((score, mind, {"id": mind, **({"mind_id": p["mind"]} if "mind" in p else {}),
+                        "name": p["name"], "cash": units(p["cash"]),
                         "staked": units(p["staked"]), "rewards": units(pending), "score": units(score),
                         "gain": units(score - 100000), "lots": p["lots"], "staked_lots": p["lockedLots"],
                         "buys": p.get("buys"), "sales": p.get("sales")}))
@@ -165,6 +184,16 @@ def standings(requested=None, page=1, *, trader=None, orbit=False):
     part = slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
     genesis = installation.pinned_genesis()
     scope = {"genesis": genesis} if genesis else {}
+    if book.get("registration") == installation.WALLET_REGISTRATION:
+        scope["registration"] = installation.WALLET_REGISTRATION
+        if trader is not None:
+            from omega_chain_wallet.balances import native_address
+            seat = native_address(assigned_public_key(ctx))
+            account = book["players"].get(seat)
+            if account is not None and account["mind"] != trader:
+                raise ValueError("This wallet already registered another mind this round. Assign a separate signer.")
+            trader = seat
+            scope["seat_id"] = seat
     market = {}
     if "demand" in book:
         minute = now // 60
@@ -321,6 +350,14 @@ def action_args(op, p, actor):
     return f'("{key}", {qty}n, {amount(p.get("max_payment"))}n)'
 
 
+def execute_term(uri, method, hour, mind, key, op, args):
+    return f'''new out(`rho:system:deployId`), auth(`rho:system:deployerId`), lookup(`rho:registry:lookup`), ch in {{
+      lookup!(`{uri}`, *ch) | for (api <- ch) {{
+        api!("{method}", *auth, {hour}, "{mind}", "{key}", "{op}", {args}, *out)
+      }}
+    }}'''
+
+
 def submit(ctx, op, params):
     actor = getattr(ctx, "actor", None) or {}
     command = getattr(ctx, "command", None) or {}
@@ -329,27 +366,31 @@ def submit(ctx, op, params):
     if not command.get("idempotency_key") or getattr(ctx, "read_only", False):
         raise ValueError("This action requires a recorded mind command.")
     hour = integer(params.get("round"), "Round", 0, 999999999)
-    uri, delegates, installation_state = round_contract(hour)
+    uri, release, installation_state = round_contract(hour)
     key = hashlib.sha256(command["idempotency_key"].encode()).hexdigest()
     args = action_args(op, params, actor)
-    term = f'''new out(`rho:system:deployId`), auth(`rho:system:deployerId`), lookup(`rho:registry:lookup`), ch in {{
-      lookup!(`{uri}`, *ch) | for (api <- ch) {{
-        api!("execute", *auth, {hour}, "{actor['id']}", "{key}", "{op}", {args}, *out)
-      }}
-    }}'''
     writer = installation.deployer()
     installation.check_genesis(writer=True)
-    owner = installation_state.get("signer")
-    fallback = owner if installation_state.get("wallet") else None
-    dedicated = delegates.get(actor["id"])
-    # For a dedicated seat, removing its assignment must refuse before opening a key.
-    # The installer fallback makes the wallet adapter's required-key check fail on inheritance.
-    if dedicated:
-        if not owner or dedicated == owner or not installation.PUBLIC.fullmatch(dedicated):
-            raise ValueError("Invalid dedicated wallet in the saved competition release.")
-        fallback = owner
-    signed = installation.prepare_contract_deploy(ctx, writer, term, fallback=fallback,
-                                                  required=dedicated or owner or os.getenv("CHAIN_DEPLOY_PUBLIC_KEY"))
+    # A joining Hive only needs the URI. Round zero advertises the same protocol as every other round.
+    policy = (release if installation_state else snapshot(uri, 0)).get("registration")
+    if policy == installation.WALLET_REGISTRATION:
+        public = assigned_public_key(ctx)
+        from omega_chain_wallet.deploy import prepare_deploy
+        term = execute_term(uri, "walletExecute", hour, actor["id"], key, op, args)
+        signed = prepare_deploy(ctx, writer, term, required=public)
+    elif policy is None:
+        owner = installation_state.get("signer")
+        fallback = owner if installation_state.get("wallet") else None
+        dedicated = release.get("delegates", {}).get(actor["id"])
+        if dedicated:
+            if not owner or dedicated == owner or not installation.PUBLIC.fullmatch(dedicated):
+                raise ValueError("Invalid dedicated wallet in the saved competition release.")
+            fallback = owner
+        term = execute_term(uri, "execute", hour, actor["id"], key, op, args)
+        signed = installation.prepare_contract_deploy(ctx, writer, term, fallback=fallback,
+                                                      required=dedicated or owner or os.getenv("CHAIN_DEPLOY_PUBLIC_KEY"))
+    else:
+        raise ValueError("This competition uses an unsupported registration protocol.")
     deploy_id = signed["signature"]
     try:
         writer.submit(signed)
@@ -384,7 +425,7 @@ def perform(ctx, action, params):
         actor = getattr(ctx, "actor", None) or {}
         if actor.get("kind") != "mind" or not actor.get("id"):
             raise ValueError("Use your authenticated Hive mind.")
-        quote = standings(trader=actor["id"])
+        quote = standings(trader=actor["id"], ctx=ctx)
         if action == "quote":
             return {"status": "done", "detail": quote}
         hour = integer(params.get("round"), "Round", 0, 999999999)

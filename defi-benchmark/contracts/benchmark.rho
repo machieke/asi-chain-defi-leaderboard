@@ -1,7 +1,7 @@
-// Round-scoped token ledgers and escrow. Each bound seat requires its wallet. The Hive relay handles unbound seats.
+// Round-scoped token ledgers and escrow. Each wallet controls one seat per hour.
 // The returned registry bundle is send-only; reads need no deployer capability.
-new api, authorize, execute, rounds, openRound, initial, change, settle, market, price, savePlayer, recordFill, matchBid,
-    addr(`rho:vault:address`), clock(`rho:block:data`), owner(`rho:system:deployerId`),
+new api, execute, rounds, openRound, initial, change, settle, market, price, savePlayer, recordFill, matchBid,
+    addr(`rho:vault:address`), clock(`rho:block:data`),
     insert(`rho:registry:insertArbitrary`), installed, result(`rho:system:deployId`) in {
   // Keep each hour on its own private channels so trades never rewrite old books.
   rounds!({}) |
@@ -19,7 +19,7 @@ new api, authorize, execute, rounds, openRound, initial, change, settle, market,
     }
   } |
   contract initial(@hour, ret) = {
-    ret!({"players": {}, "next": 1, "fills": {}, "fillCount": 0, "volume": 0n,
+    ret!({"registration": "wallet-v1", "players": {}, "next": 1, "fills": {}, "fillCount": 0, "volume": 0n,
       "demand": {"minute": -1, "used": 0n, "budget": 204000n, "retired": 0n},
       "auctions": {"0": {"seller": "", "initial": 160n, "quantity": 160n, "sold": 0n,
       "start": hour * 3600, "end": (hour + 1) * 3600, "high": 1000n, "low": 600n}}})
@@ -167,17 +167,21 @@ new api, authorize, execute, rounds, openRound, initial, change, settle, market,
       _ => ret!((r, "Unknown market operation"))
     }
   } |
-  contract change(@op, @args, @id, @r, @now, @end, ret) = {
+  contract change(@op, @args, @id, @mind, @r, @now, @end, ret) = {
     match (op, r.get("players").get(id)) {
       ("register", Nil) => match args {
-        String => savePlayer!(r, id, {"name": args, "cash": 100000n,
+        String => if ((args.length() > 0) and (args.length() <= 80)) {
+          savePlayer!(r, id, {"mind": mind, "name": args, "cash": 100000n,
         "staked": 0n, "lots": 0n, "lockedLots": 0n, "pending": 0n,
         "remainder": 0n, "buys": 0, "sales": 0, "updated": now}, *ret)
+        } else { ret!((r, "Invalid mind name")) }
         _ => ret!((r, "Invalid mind name"))
       }
       ("register", _) => ret!((r, "Already registered"))
       (_, Nil) => ret!((r, "Register in this round first"))
-      (_, account) => {
+      (_, account) => if (account.get("mind") != mind) {
+        ret!((r, "Wallet already registered to another mind this round"))
+      } else {
         new settled in {
           settle!(account, now, *settled) |
           for (@p <- settled) {
@@ -217,30 +221,25 @@ new api, authorize, execute, rounds, openRound, initial, change, settle, market,
       }
     }
   } |
-  contract api(@"execute", auth, @hour, @id, @key, @op, @args, ret) = {
-    new check in {
-      authorize!(*auth, id, *check) |
-      for (@allowed <- check) {
-        if (allowed) { execute!(hour, id, key, op, args, *ret) }
-        else { ret!("Hive signer required") }
-      }
-    }
-  } |
-  contract authorize(auth, @id, ret) = {
-    match /* wallet delegates */ {}.get(id) {
-      Nil => ret!(*auth == *owner)
-      publicKey => {
-        new actual, expected in {
-          addr!("fromDeployerId", *auth, *actual) |
-          addr!("fromPublicKey", publicKey.hexToBytes(), *expected) |
-          for (@caller <- actual; @bound <- expected) {
-            ret!((caller != Nil) and (caller == bound))
+  // The vault address comes from the authenticated deployer. Local mind IDs are labels
+  // within a wallet's seat, so the same ID on another Hive cannot reserve that seat.
+  contract api(@"walletExecute", auth, @hour, @mind, @key, @op, @args, ret) = {
+    new actual in {
+      addr!("fromDeployerId", *auth, *actual) |
+      for (@caller <- actual) {
+        match (caller, hour, mind, key, op) {
+          (String, Int, String, String, String) => {
+            if ((mind.length() > 0) and (mind.length() <= 120)
+                and (key.length() > 0) and (key.length() <= 128)) {
+              execute!(hour, caller, mind, key, op, args, *ret)
+            } else { ret!("Invalid wallet seat or command") }
           }
+          _ => ret!("Invalid wallet seat or command")
         }
       }
     }
   } |
-  contract execute(@hour, @id, @key, @op, @args, ret) = {
+  contract execute(@hour, @id, @mind, @key, @op, @args, ret) = {
     new time in {
       clock!(*time) |
       for (@_, @ms, @_ <- time) {
@@ -249,12 +248,12 @@ new api, authorize, execute, rounds, openRound, initial, change, settle, market,
             openRound!(hour, *ref) |
             for (@(state, receipts) <- ref) {
               for (@r <- @state; @seen <- @receipts) {
-                match seen.get((id, key)) {
+                match seen.get((id, mind, key)) {
                   Nil => {
                     new done in {
-                      change!(op, args, id, r, ms / 1000, (hour + 1) * 3600, *done) |
+                      change!(op, args, id, mind, r, ms / 1000, (hour + 1) * 3600, *done) |
                       for (@(next, message) <- done) {
-                        @state!(next) | @receipts!(seen.set((id, key), message)) | ret!(message)
+                        @state!(next) | @receipts!(seen.set((id, mind, key), message)) | ret!(message)
                       }
                     }
                   }

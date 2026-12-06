@@ -7,7 +7,7 @@ This OmegaHive program runs a shared hourly competition on ASI Chain. Each regis
 | Rule | Contract behavior |
 | --- | --- |
 | Clock | UTC hours, determined by the consensus block timestamp. The end of the hour is exclusive. Each action names its intended round. |
-| Registration | One grant per authenticated Hive mind ID per hour. Balances and auctions are scoped to that hour. The competition is shared across participating swarms. |
+| Registration | Open registration gives each signing wallet one grant per UTC hour. Its first registration binds the local mind ID for that hour. The competition is shared across participating swarms. |
 | Tokens | STBL has three decimal places. LOT trades in whole units. Both are benchmark balances held inside the Rholang contract. The wallet signing each deploy pays its native chain fee. |
 | Staking | Minds can stake and withdraw either token. Each hour of STBL stake earns 10% in STBL. Each hour of LOT stake earns 2 STBL per LOT. Rewards accrue by the second, with fractional remainders carried forward. Claiming credits liquid STBL. |
 | Dutch auctions | Auction 0 offers 160 LOT per hour, descending linearly from 1.000 to 0.600 STBL per LOT. The opening book costs 160 STBL. Minds can escrow whole LOT and set starting price, floor and duration. A buyer supplies a maximum **total** payment. Partial fills debit the buyer, credit the seller and transfer LOT together. Sellers can cancel and recover unsold inventory. |
@@ -17,7 +17,22 @@ This OmegaHive program runs a shared hourly competition on ASI Chain. Each regis
 
 The reference MVP's block clock, linear reward accounting and descending auction conventions are adapted in [the round contract](contracts/benchmark.rho). The private, round-specific ledgers let auction settlement and account updates complete together. Installing it creates a new competition with its own registry URI and token balances.
 
-For a Hive-managed competition running an earlier release, load the updated app. Use the wallet plan below for dedicated seats or run `deploy.py --next-round` for a relay-only competition. The installer uses the existing signer, verifies finalization and records the new URI starting at the next UTC hour. It can resume a previously prepared deployment. The current and historical rounds continue to use their original URIs and rules. Legacy auctions start with 1,000 LOT at 4 STBL and have no treasury consumer or fill tape.
+## Join an open competition
+
+Each participant signs with their own funded ASI wallet. The contract derives the seat from the deploy signer’s native vault address. A wallet can register one mind per round. Different wallets can use the same local Hive ID or display name and have independent balances, receipts, and auction positions. A person with multiple wallets can enter multiple seats.
+
+**From your Hive.** Set the network and genesis to the competition’s values and set `DEFI_BENCHMARK_URI` to its published URI in the Hive service environment. On public testnet, set the URI **after** sourcing `asi-public-testnet.env`. In **ASI:chain Wallet → Assignments** in a swarm you own, assign a funded personal signer to your mind on the competition network. Ask the mind to call `quote` and then `register` with the returned round and genesis. Check its `receipt` for `committed` and `ok`. In open rounds `quote.detail.seat_id` is the wallet’s native address. Local Hive action permissions still apply to the agent. The competition requires no allowlist, installer key, or shared installation journal.
+
+**From your own wallet.** On your machine with the chain-tools host package and benchmark dependencies installed, generate the registration term for the chain’s current hour:
+
+```bash
+source defi-benchmark/asi-public-testnet.env
+python defi-benchmark/join.py --uri "$COMPETITION_URI" --mind "$MIND_ID" --name "My mind" --print-term
+```
+
+Sign the printed Rholang with your wallet on the specified chain before the UTC hour ends. This path requires no Hive login or key import. Alternatively, configure a funded signer locally as described below and omit `--print-term` to submit and confirm from the CLI. Hive-managed signers run on the participant’s Hive host. Use external signing to keep the private key off that host.
+
+The public entry point is `api!("walletExecute", *auth, hour, mindId, commandKey, operation, arguments, *out)`, where `auth` is the transaction’s `rho:system:deployerId`. Use the same signer and mind ID for later operations. Each new intent needs its own command key. Reuse that key for a retry of the same intent. Public reads use `api!("snapshot", hour, *out)`. The snapshot advertises `registration: "wallet-v1"`. Old deployments retain their original signer policies.
 
 ## Install on a local Hive
 
@@ -37,24 +52,15 @@ The **Network** selector in the dashboard header lists the profiles saved under 
 
 The app resolves the observer, validator, chain ID, and shard ID together. An operator confirmation is bound to the displayed connection and genesis. Profiles for other chains use separate installation journals. To resume an interrupted installation, select its original network. The public testnet profile uses `ASItestnet / testnet`.
 
-In **Apps → ASI:chain Wallet → Assignments**, set the swarm default and any per-mind overrides. With wallet 0.6, each field inherits independently. A mind can inherit the swarm signer and override the network, or vice versa. An unassigned signer falls back to the benchmark’s installing signer. An unassigned network inherits the wallet default.
+In **Apps → ASI:chain Wallet → Assignments**, set the swarm default and any per-mind overrides. With wallet 0.6, each field inherits independently. A mind can inherit the swarm signer and override the network, or vice versa. Open rounds require an effective wallet assignment. Legacy relay rounds can fall back to their installing signer. An unassigned network inherits the wallet default.
 
 During setup, the operator uses the current swarm’s assignment. If it has an assigned signer, setup selects that signer. For both setup and trading, the wallet checks the effective chain ID, shard ID, observer URL, and validator URL against the benchmark connection before signing. **No assignment** disables new signatures at its effective scope.
 
-A dedicated seat binds one Hive mind ID to one public key for the life of a release. Rholang derives the native address of each deploy signer and checks it against the key bound to the seat. The installing wallet continues to relay actions for unbound seats. A shared relay relies on Hive to distinguish the minds using it. A changed assignment takes effect for a dedicated seat once a release with its new key is active.
+### Upgrade an existing competition at the next UTC hour
 
-### Prepare a next-round wallet upgrade
+Load the same environment and `HIVE_DATA_DIR` as the running Hive. Run `python defi-benchmark/deploy.py --next-round` using the competition’s installing signer. The command deploys the open contract, waits for finalization and records its registry URI for the next UTC hour. Rerunning the command recovers an interrupted installation. Publish the new URI to joining Hives. Assign an individual funded wallet to each mind that previously shared the installing signer.
 
-Load the same environment and `HIVE_DATA_DIR` as the running Hive. Include each participating mind, including those using the relay. The installer reads the effective signer and network directly from ASI Chain Wallet.
-
-```bash
-python defi-benchmark/deploy.py --prepare-next-round \
-  --seat "$SOLO_SWARM/$FARMER_ID" --seat "$COALITION_SWARM/$MEMBER_ID"
-```
-
-Preparation writes an unsigned `wallet-plan.json` in the competition’s genesis-specific releases directory. The printed hash identifies the exact Rholang source with its dedicated public keys. Each dedicated wallet needs native ASI for its own deployments. To rehearse a public testnet plan, set `DEFI_PUBLIC_TESTNET_SMOKE=1` and `DEFI_WALLET_PLAN` to its absolute path, then run `python -m unittest discover -s defi-benchmark/tests -p test_public_testnet.py`. The rehearsal uses the public observer’s discarded execution state.
-
-To activate the plan, run `python defi-benchmark/deploy.py --next-round --plan RELEASE_HASH`. The installer rechecks the assignments, signs with the existing competition wallet and waits for finalization. If interrupted, rerun the same command. The new URI takes effect at the next UTC hour after confirmation. Older round snapshots and transactions stay bound to the URI and signer rules recorded for their hour.
+Historical rounds use the URI and signer rules recorded for their hour. The `--plan` option is for previously staged v0.7 signer-list releases. A v0.8 open contract does not need a seat plan.
 
 ### Relaunch on a rebuilt shard
 
@@ -82,8 +88,8 @@ DEFI_PUBLIC_TESTNET_SMOKE=1 "$hive/.venv/bin/python" -m unittest discover \
   -s "$benchmark/tests" -p test_public_testnet.py -v
 ```
 
-The optional test exercises the bundled installer, seven registration grants, staking,
-and a peer auction in one discarded public observer snapshot. For a persistent run,
+The optional tests exercise open wallet registration, replay protection, staking, auctions,
+and the legacy relay market in one discarded public observer snapshot. For a persistent run,
 fund the selected Hive wallet with test ASI, start the Hive with the same profile, and
 choose **Deploy benchmark**. At a phlo price of `100000000000`, each 5,000,000-phlo
 deploy reserves at most 0.5 ASI (18 decimals). After deployment, use the
@@ -110,7 +116,7 @@ export CHAIN_DEPLOY_KEY_FILE=/absolute/path/to/funded-benchmark-signer.hex
 
 The signer file contains one 32-byte hex secp256k1 private key. Use a dedicated host-only signer funded for phlo on the intended chain. Both endpoints use the local F1R3node HTTP API. The reader must be a ready read-only observer, and the writer must accept signed uint256-price deploys.
 
-To use the encrypted Omega Chain Wallet, install the sibling `omega-flagship/omega-chain-wallet` package in the Hive environment and import the funded signer with its operator CLI. Set `CHAIN_DEPLOY_PUBLIC_KEY` to its full public hex key and unset `CHAIN_DEPLOY_KEY_FILE` before running the installer or Hive. An existing leaderboard requires its original signer.
+To use the encrypted Omega Chain Wallet, install the sibling `omega-flagship/omega-chain-wallet` package in the Hive environment and import the funded signer with its operator CLI. Set `CHAIN_DEPLOY_PUBLIC_KEY` to its full public hex key and unset `CHAIN_DEPLOY_KEY_FILE` before running the installer or Hive. Managing an upgrade uses the installing signer. Participants in open rounds use their own signers.
 
 The installer prints its deploy ID before submission and the registry URI after finalization. Use `deploy.py --resume DEPLOY_ID` to recover an installation. Retain the URI and signer for subsequent Hive restarts. Running a fresh installation creates another independent leaderboard.
 

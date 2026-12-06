@@ -73,8 +73,8 @@ def next_round_upgrade(plan_id=None):
     if previous.get("source") == source:
         print("This contract release is already installed.")
         return
-    if previous.get("delegates") and not plan_id:
-        raise ValueError("Prepare a wallet plan for the participating seats before upgrading.")
+    if plan_id and previous.get("registration") == installation.WALLET_REGISTRATION:
+        raise ValueError("This competition already uses open wallet registration.")
     prior = installation.reconcile(stage)
     if prior and (prior.get("signer") != active["signer"] or prior.get("source") != source
                   or prior.get("delegates", {}) != delegates):
@@ -83,7 +83,7 @@ def next_round_upgrade(plan_id=None):
         signer = active["signer"] if active["wallet"] else "host"
         fee = installation.PHLO_LIMIT * int(Deployer().writer_status()["minPhloPrice"])
         result = installation.install({"signer": signer, "max_fee": str(fee)}, root=stage,
-                                      replay=prior.get("phase") == "prepared", delegates=delegates,
+                                      replay=prior.get("phase") == "prepared", delegates=delegates if plan_id else None,
                                       expected_owner=active["signer"])
         if result["status"] not in ("started", "done"):
             raise SystemExit(result["message"])
@@ -113,8 +113,10 @@ def next_round_upgrade(plan_id=None):
         hour = max(int(block["timestamp"]) // 1000, int(time.time())) // 3600 + 1
         if markets and markets[-1]["from_round"] >= hour:
             raise SystemExit(f"Another release is already scheduled for round {hour}.")
-        markets.append({"from_round": hour, "uri": new["uri"], "id": new["id"], "source": source,
-                        "delegates": delegates})
+        market = {"from_round": hour, "uri": new["uri"], "id": new["id"], "source": source, "delegates": delegates}
+        if "registration" in new:
+            market["registration"] = new["registration"]
+        markets.append(market)
         installation.save(state)
     print(f"Round {hour} and later use {new['uri']}. Previous rounds keep their original contract.")
 
@@ -126,7 +128,7 @@ def main():
     mode.add_argument("--next-round", action="store_true", help="upgrade a Hive-managed competition at the next UTC hour")
     mode.add_argument("--show-genesis", action="store_true",
                       help="print the shared finalized genesis hash of the configured reader and writer")
-    mode.add_argument("--prepare-next-round", action="store_true", help="stage an unsigned release from wallet assignments")
+    mode.add_argument("--prepare-next-round", action="store_true", help="stage a legacy v0.7 signer-list release")
     parser.add_argument("--seat", action="append", default=[], metavar="SWARM_ID/MIND_ID", help="repeat for each participating mind")
     parser.add_argument("--plan", metavar="RELEASE_HASH", help="use a staged wallet plan with --next-round")
     args = parser.parse_args()
@@ -144,7 +146,7 @@ def main():
     client = Deployer()
     deploy_id = args.resume
     if not deploy_id:
-        signed = client.prepare(installation.contract_source({}))
+        signed = client.prepare(installation.contract_source())
         deploy_id = signed["signature"]
         print(f"Installation deploy {deploy_id}", flush=True)
         client.submit(signed)

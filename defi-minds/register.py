@@ -189,15 +189,25 @@ def register(hive, mind, hour, genesis=None):
 def enter_round(hive, minds, initial):
     reader = minds[0]
     hour = initial["round"]
+    seats = {m.id: m.id for m in minds}
+    if initial.get("registration") == "wallet-v1":
+        scope = {"genesis": initial["genesis"]} if initial.get("genesis") else {}
+        for mind in minds:
+            quote = expect(hive.act(mind, "quote", scope), "done", f"quote {mind.name}")["detail"]
+            if quote["round"] != hour:
+                return False
+            seats[mind.id] = quote["seat_id"]
+        if len(set(seats.values())) != len(minds):
+            raise RuntimeError("Assign each roster mind its own wallet before entering the round.")
     existing = players(hive, reader, initial)
     for mind in minds:
-        if mind.id not in existing:
+        if seats[mind.id] not in existing:
             try:
                 register(hive, mind, hour, initial.get("genesis"))
             except RuntimeError:
                 # An awake mind may have entered independently while the roster was being processed.
                 board = standings(hive, reader, {"round": hour})
-                if mind.id not in players(hive, reader, board):
+                if seats[mind.id] not in players(hive, reader, board):
                     raise
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -205,11 +215,11 @@ def enter_round(hive, minds, initial):
         if board["round"] != hour or board.get("genesis") != initial.get("genesis"):
             return False
         confirmed = players(hive, reader, board)
-        if all(m.id in confirmed for m in minds):
+        if all(seats[m.id] in confirmed and confirmed[seats[m.id]].get("mind_id", m.id) == m.id for m in minds):
             end = datetime.fromtimestamp(board["end"], UTC).isoformat()
             print(f"Round {hour} ends {end}. Finalized block {board['block']}, {board['hash']}")
             for mind in minds:
-                row = confirmed[mind.id]
+                row = confirmed[seats[mind.id]]
                 print(f"{mind.name}  {mind.id}  rank {row['rank']}  {row['cash']} liquid  {row['score']} STBL score")
             return True
         time.sleep(2)

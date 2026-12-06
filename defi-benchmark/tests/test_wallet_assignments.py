@@ -173,6 +173,57 @@ class WalletAssignmentTests(unittest.TestCase):
             self.assertEqual(self.act(self.mind, "claim", {"round": 101})["status"], "refused")
         self.assertEqual(len(self.submissions), 5)
 
+        # A competition with historical signer-bound seats can upgrade without a seat plan.
+        open_uri = "rho:id:" + "c" * 54
+        with patch.object(Deployer, "receipt", return_value={"state": "committed", "value": open_uri}), \
+                patch.object(ObserverClient, "finalized_block", return_value={"timestamp": 363600000}), \
+                patch("deploy.time.time", return_value=363600):
+            deploy.next_round_upgrade()
+        self.assertEqual(program.contract_uri(101), new)
+        self.assertEqual(program.round_contract(102)[1]["registration"], "wallet-v1")
+        self.assign("m", self.other, None)
+        self.assertEqual(self.act(self.mind, "register", {"round": 102})["status"], "started")
+        self.assertIn('"walletExecute"', self.submissions[-1][1]["data"]["term"])
+
+    def test_independent_hive_registers_with_personal_signer_using_only_uri(self):
+        uri = "rho:id:" + "c" * 54
+        self.enterContext(patch.dict(os.environ, {"DEFI_BENCHMARK_URI": uri, "CHAIN_DEPLOY_PUBLIC_KEY": self.owner}))
+        info = {"expr": [{"ExprMap": {"data": {"registration": {"ExprString": {"data": "wallet-v1"}},
+                                              "players": {"ExprMap": {"data": {}}}}}}]}
+        query = self.enterContext(patch.object(ObserverClient, "query", return_value=info))
+        self.assertEqual(self.act(self.mind, "register", {"round": 100})["status"], "refused")
+        self.assertEqual(self.submissions, [])
+        self.mind.swarm = {"owner": "user:visitor"}
+        own = Wallet.from_env(principal="user:visitor")
+        key = own.generate("Visiting mind")
+        own.assign("alpha", "m", key, revision=own.assignments("alpha").revision)
+        for action, args in [("register", {}), ("stake", {"asset":"STBL", "amount":"10"})]:
+            response = self.act(self.mind, action, {"round": 100, **args})
+            self.assertEqual(response["status"], "started", response)
+            tx = self.submissions[-1][1]
+            self.assertEqual(tx["deployer"], key)
+            self.assertIn(uri, tx["data"]["term"])
+            self.assertIn('api!("walletExecute", *auth, 100, "m",', tx["data"]["term"])
+            self.assertIn(uri, query.call_args.args[0])
+        self.assertEqual(program.installation.read(), {})
+        from omega_chain_wallet.balances import native_address
+        seat = native_address(key)
+        p = {"mind":"m", "name":"Same name", "cash":100000, "staked":0, "lockedLots":0, "lots":0,
+             "remainder":0, "pending":0, "updated":360000}
+        auction = {"seller":"", "start":360000, "end":363600, "high":1000, "low":600, "quantity":160}
+        book = {"registration":"wallet-v1", "players":{seat:p, "other-wallet":dict(p, cash=50000)},
+                "auctions":{"0":auction}}
+        with patch.object(program, "fetch_round", return_value=(100, 100, 360000, {"blockNumber":42}, book)):
+            self.mind.read_only = True
+            quote = self.act(self.mind, "quote", {})["detail"]
+            self.assertEqual((quote["seat_id"], quote["me"]["id"], quote["me"]["cash"]), (seat, seat, "100.000"))
+            p["mind"] = "different"
+            self.assertIn("another mind", self.act(self.mind, "quote", {})["message"])
+            self.mind.read_only = False
+        self.mind.swarm = {"owner": "user:another"}
+        self.assertEqual(self.act(self.mind, "register", {"round": 100})["status"], "refused")
+        self.assertEqual(len(self.submissions), 2)
+
     def test_operator_picker_scopes_views_deployment_and_recovery(self):
         profile = self.profile("Second network", shard="elsewhere", validator="http://127.0.0.1:41413")
         focus = "network:" + profile + "|round:current:1"

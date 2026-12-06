@@ -15,7 +15,9 @@ from omega_chain_deploy import ASI_TESTNET_GENESIS, ASI_TESTNET_VALIDATOR, Deplo
 
 CONTRACT = Path(__file__).parent / "contracts" / "benchmark.rho"
 # Hive's program digest covers Python and the UI lock. Bind the deployed Rholang to that release too.
-CONTRACT_SHA256 = "75603cee1d7852fb4979a429fdc30b25fc970e78959a97fadac21777de7bfb1e"
+CONTRACT_SHA256 = "3a4a11b70a964d9bf9e8a50c2912f2aec62cb9cc926481c5cf7ab7f4cac802de"
+LEGACY_SHA256 = "75603cee1d7852fb4979a429fdc30b25fc970e78959a97fadac21777de7bfb1e"
+WALLET_REGISTRATION = "wallet-v1"
 PUBLIC = re.compile(r"04[0-9a-f]{128}")
 MIND_ID = re.compile(r"[\w.:-]{1,120}", re.ASCII)
 URI = re.compile(r"rho:id:[a-z0-9]{54}")
@@ -349,10 +351,13 @@ def prepare_contract_deploy(ctx, writer, term, *, fallback, required):
     return signed
 
 
-def contract_source(delegates):
-    source = CONTRACT.read_bytes()
-    if hashlib.sha256(source).hexdigest() != CONTRACT_SHA256:
+def contract_source(delegates=None):
+    legacy = delegates is not None
+    source = (CONTRACT.with_name("benchmark-v0.7.rho") if legacy else CONTRACT).read_bytes()
+    if hashlib.sha256(source).hexdigest() != (LEGACY_SHA256 if legacy else CONTRACT_SHA256):
         raise ValueError("The bundled Rholang contract differs from the reviewed release.")
+    if not legacy:
+        return source.decode()
     if not isinstance(delegates, dict) or any(
         not MIND_ID.fullmatch(mind) or not PUBLIC.fullmatch(key) for mind, key in delegates.items()
     ):
@@ -387,7 +392,6 @@ def install(params, *, ctx=None, replay=False, root=None, delegates=None, expect
             selected = params.get("signer")
             if selected not in signer_entries(getattr(ctx, "swarm_id", None)):
                 raise ValueError("Refresh and select an available signer for this swarm.")
-            delegates = delegates or {}
             source = contract_source(delegates)
             selected_key = None if selected == "host" else selected
             signed = prepare_contract_deploy(ctx, writer, source, fallback=selected_key, required=expected_owner or selected_key)
@@ -400,7 +404,9 @@ def install(params, *, ctx=None, replay=False, root=None, delegates=None, expect
                 raise ValueError(f"Fund {funds['address']} with at least {fee} native base units in total, then refresh.")
             state = {"phase": "prepared", "chain": identity(), "id": signed["signature"], "signed": signed,
                      "signer": public, "wallet": selected != "host", "source": hashlib.sha256(source.encode()).hexdigest(),
-                     "delegates": delegates}
+                     "delegates": delegates or {}}
+            if delegates is None:
+                state["registration"] = WALLET_REGISTRATION
             save(state, root)
         try:
             writer.submit(signed)

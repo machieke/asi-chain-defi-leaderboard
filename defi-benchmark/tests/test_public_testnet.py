@@ -62,7 +62,38 @@ class PublicTestnetTest(unittest.TestCase):
                 self.assertEqual((error.code, json.load(error).get("error")), (422, "user_abort"))
         print(f"Verified {len(plan['seats'])} assigned seats at public block {block}.")
 
-    def test_bundled_installation_and_seven_seats(self):
+    def test_permissionless_wallet_registration_and_control(self):
+        reader = installation.observer()
+        self.assertEqual(reader.observer, ASI_TESTNET_RPC)
+        block = reader.finalized_block()
+        # The seat key in the snapshot must be the VM-derived native address.
+        # Both the invented name and copied local ID use ordinary public entry points.
+        body = '''new r in { api!("snapshot", hour, *r) | for (@s <- r) {
+          match s.get("players").get(who) { p => out!((s.get("registration"),
+            s.get("players").size(), p.get("mind"), p.get("cash"), p.get("staked"), p.get("lots"))) }
+        } }'''
+        steps = [("*impostor", "m", "0", "register", '"Mind"', "Invalid wallet seat or command"),
+                 ("*auth", "m", "1", "register", '"Mind"', "ok"),
+                 ("*auth", "m", "1", "register", '"Mind"', "ok"),
+                 ("*auth", "copy", "1", "register", '"Mind"', "Already registered"),
+                 ("*auth", "m", "2", "stake", '("STBL",10000n)', "ok"),
+                 ("*auth", "copy", "2", "stake", '("STBL",10000n)', "Wallet already registered to another mind this round"),
+                 ("*auth", "m", "3", "buy", '("0",1n,1000n)', "ok")]
+        for signer, mind, key, op, args, expected in reversed(steps):
+            body = (f'new ack in {{ api!("walletExecute", {signer}, hour, "{mind}", "{key}", "{op}", {args}, *ack) | '
+                    f'for (@v <- ack) {{ if (v == {json.dumps(expected)}) {{ {body} }} else {{ out!(v) }} }} }}')
+        term = ('new out, result(`rho:system:deployId`), auth(`rho:system:deployerId`), impostor, '
+                'lookup(`rho:registry:lookup`), found, clock(`rho:block:data`), ticks, addr(`rho:vault:address`), a in { '
+                + installation.contract_source() + ' | for (@uri <- result) { lookup!(uri,*found) | clock!(*ticks) | '
+                'addr!("fromDeployerId",*auth,*a) | for (api <- found; @_, @ms, @_ <- ticks; @who <- a) { '
+                'match ms / 3600000 { hour => { ' + body + ' } } } } }')
+        result = reader.query(term, block_hash=block["blockHash"])
+        [report] = result["expr"]
+        policy, count, mind, cash, staked, lots = decode(report)
+        self.assertEqual((policy, count, mind, staked, lots), ("wallet-v1", 1, "m", 10000, 1))
+        self.assertTrue(89000 <= cash <= 89400)
+
+    def test_legacy_relay_installation_and_seven_seats(self):
         reader = ObserverClient.from_env()
         self.assertEqual(reader.observer, ASI_TESTNET_RPC)
         expected = Deployer().public_genesis_hash
@@ -85,7 +116,7 @@ class PublicTestnetTest(unittest.TestCase):
         # the actions while executing the production bytes and real registry interface.
         term = ('new out, result(`rho:system:deployId`), auth(`rho:system:deployerId`), '
                 'lookup(`rho:registry:lookup`), found, clock(`rho:block:data`), ticks in { '
-                + installation.CONTRACT.read_text() + ' | for (@uri <- result) { lookup!(uri, *found) | '
+                + installation.contract_source({}) + ' | for (@uri <- result) { lookup!(uri, *found) | '
                 'clock!(*ticks) | for (api <- found; @_, @ms, @_ <- ticks) { match ms / 3600000 '
                 + '{ hour => { ' + body + ' } } } } }')
         result = reader.query(term, block_hash=block["blockHash"])

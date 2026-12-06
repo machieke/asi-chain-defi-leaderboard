@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import sys
 import unittest
@@ -10,9 +11,35 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 import program
+import join
 
 
 class ProgramTests(unittest.TestCase):
+    def test_external_wallet_signup_can_print_unsigned_term_and_confirm_local_submission(self):
+        uri = "rho:id:" + "a" * 54
+        args = ["join.py", "--uri", uri, "--mind", "my-mind", "--name", 'Ada "DeFi"']
+        setup = join.installation
+        self.enterContext(patch.object(setup, "check_genesis"))
+        self.enterContext(patch.object(setup, "observer")).return_value.finalized_block.return_value = {
+            "timestamp": 3600000, "blockHash": "b" * 64}
+        book = {"registration": "wallet-v1", "players": {}}
+        self.enterContext(patch.object(program, "snapshot", return_value=book))
+        writer = self.enterContext(patch.object(setup, "deployer")).return_value
+        with patch.object(sys, "argv", args + ["--print-term"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            join.main()
+            term = out.getvalue().strip()
+        self.assertIn('api!("walletExecute", *auth, 1, "my-mind",', term)
+        writer.prepare.assert_not_called()
+        writer.prepare.return_value = {"deployer": "public", "signature": "sig", "data": {"phloLimit": 5, "phloPrice":"1"}}
+        writer.receipt.return_value = {"state":"committed", "value":"ok"}
+        self.enterContext(patch.object(setup, "account", return_value={"address":"my-address", "balance":"5"}))
+        with patch.object(sys, "argv", args), patch("sys.stdout", new_callable=io.StringIO):
+            join.main()
+            writer.prepare.assert_called_with(term)
+            book["players"]["my-address"] = {"mind":"my-mind"}
+            join.main()
+        writer.submit.assert_called_once_with(writer.prepare.return_value)
+
     def test_round_cutover_preserves_old_books_and_selects_the_new_contract(self):
         old, new = ("rho:id:" + c * 54 for c in ("a", "b"))
         state = {"uri": old, "upgrades": [{"from_round": 101, "uri": new}]}
@@ -28,7 +55,7 @@ class ProgramTests(unittest.TestCase):
         with patch.object(program, "standings", return_value={"round": 100, "demand": None}) as read:
             result = program.perform(ctx, "maker-order", params)
             self.assertEqual(result["detail"]["buy_limit"], "1.420")
-            read.assert_called_with(trader="t")
+            read.assert_called_with(trader="t", ctx=ctx)
             for bad in ({"round": 100}, {"round": 102}, {"limit": 49}, {"inventory": 1}, {"sell_floor": "1.4"}):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     program.perform(ctx, "maker-order", {**params, **bad})
