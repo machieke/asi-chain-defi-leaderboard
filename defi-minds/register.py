@@ -186,61 +186,51 @@ def register(hive, mind, hour, genesis=None):
     raise RuntimeError(f"{mind.name}: {deploy} is still pending; rerun to resume")
 
 
-def enter_round(hive, minds, initial):
-    reader = minds[0]
-    hour = initial["round"]
-    seats = {m.id: m.id for m in minds}
-    if initial.get("registration") == "wallet-v1":
-        scope = {"genesis": initial["genesis"]} if initial.get("genesis") else {}
-        for mind in minds:
-            quote = expect(hive.act(mind, "quote", scope), "done", f"quote {mind.name}")["detail"]
-            if quote["round"] != hour:
-                return False
-            seats[mind.id] = quote["seat_id"]
-        if len(set(seats.values())) != len(minds):
-            raise RuntimeError("Assign each roster mind its own wallet before entering the round.")
-    existing = players(hive, reader, initial)
+def enter_round(hive, minds, *, expected_genesis=None):
+    # A roster can span wallet-assigned networks. Quotes and standings must be
+    # read through each mind so the Hive app applies that mind's network and
+    # contract; one swarm's genesis is not valid for another swarm's quote.
+    observations = {}
     for mind in minds:
-        if seats[mind.id] not in existing:
+        observations[mind.id] = expect(hive.act(mind, "quote", {}), "done", f"quote {mind.name}")["detail"]
+    if expected_genesis and expected_genesis not in {q.get("genesis") for q in observations.values()}:
+        raise ValueError("The active shard changed before registration.")
+
+    for mind in minds:
+        quote = observations[mind.id]
+        hour, genesis = quote["round"], quote.get("genesis")
+        board = standings(hive, mind, {"round": hour})
+        if board["round"] != hour or (genesis and board.get("genesis") != genesis):
+            return False
+        seat = quote.get("seat_id", mind.id)
+        existing = players(hive, mind, board)
+        if seat not in existing:
             try:
-                register(hive, mind, hour, initial.get("genesis"))
+                register(hive, mind, hour, genesis)
             except RuntimeError:
                 # An awake mind may have entered independently while the roster was being processed.
-                board = standings(hive, reader, {"round": hour})
-                if seats[mind.id] not in players(hive, reader, board):
+                board = standings(hive, mind, {"round": hour})
+                if seat not in players(hive, mind, board):
                     raise
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        board = standings(hive, reader)
-        if board["round"] != hour or board.get("genesis") != initial.get("genesis"):
+        board = standings(hive, mind, {"round": hour})
+        if board["round"] != hour or (genesis and board.get("genesis") != genesis):
             return False
-        confirmed = players(hive, reader, board)
-        if all(seats[m.id] in confirmed and confirmed[seats[m.id]].get("mind_id", m.id) == m.id for m in minds):
-            end = datetime.fromtimestamp(board["end"], UTC).isoformat()
-            print(f"Round {hour} ends {end}. Finalized block {board['block']}, {board['hash']}")
-            for mind in minds:
-                row = confirmed[seats[mind.id]]
-                print(f"{mind.name}  {mind.id}  rank {row['rank']}  {row['cash']} liquid  {row['score']} STBL score")
-            return True
-        time.sleep(2)
-    raise RuntimeError(f"Finalized standings for round {hour} do not yet contain all roster IDs; rerun to resume")
+        confirmed = players(hive, mind, board)
+        row = confirmed.get(seat)
+        if not row or row.get("mind_id", mind.id) != mind.id:
+            raise RuntimeError(f"Finalized standings for {mind.name} do not yet contain its roster ID; rerun to resume")
+        end = datetime.fromtimestamp(board["end"], UTC).isoformat()
+        print(f"{mind.name}  round {hour} ends {end}; rank {row['rank']}  {row['cash']} liquid  {row['score']} STBL score")
+    return True
 
 
 def register_roster(hive, minds, *, expected_genesis=None):
     with (hive.data / "defi-minds.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         while True:
-            initial = standings(hive, minds[0])
-            if expected_genesis and initial.get("genesis") != expected_genesis:
-                raise ValueError("The active shard changed before registration.")
-            try:
-                if enter_round(hive, minds, initial):
-                    return
-            except RuntimeError:
-                current = standings(hive, minds[0])
-                if current["round"] == initial["round"] and current.get("genesis") == initial.get("genesis"):
-                    raise
-            print("The finalized round or shard changed. Registering the roster together.", flush=True)
+            if enter_round(hive, minds, expected_genesis=expected_genesis):
+                return
+            print("A network round changed during registration. Refreshing each mind's quote.", flush=True)
 
 
 def main():
