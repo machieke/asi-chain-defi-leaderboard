@@ -28,6 +28,7 @@ class InstallationTests(unittest.TestCase):
             "CHAIN_DEPLOY_PUBLIC_KEY": "", "CHAIN_DEPLOY_KEY_FILE": "", "CHAIN_NETWORK_ID": "testnet",
             "CHAIN_SHARD_ID": "root", "DEFI_BENCHMARK_GENESIS_HASH": ""}))
         self.writer = self.enterContext(patch.object(setup, "Deployer")).return_value
+        self.enterContext(patch.object(setup, "deployment_amount_type", return_value="BigInt"))
         self.writer.prepare.return_value = {"deployer": PUBLIC, "signature": "ab" * 70,
                                             "data": {"phloLimit": 5000000, "phloPrice": "1"}}
         self.account = self.enterContext(patch.object(setup, "account", return_value={
@@ -144,7 +145,7 @@ class InstallationTests(unittest.TestCase):
             writer_genesis = "c" * 64
             self.writer.http.open.side_effect = header
             self.assertEqual(setup.read(), {})
-            self.assertEqual(setup.directory(), old / "shards" / genesis)
+            self.assertEqual(setup.directory().parent, old / "shards" / genesis)
             self.assertIn("different genesis", self.act("deploy-benchmark", PARAMS)["message"])
             self.writer.submit.assert_not_called()
             writer_genesis = genesis

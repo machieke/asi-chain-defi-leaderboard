@@ -19,7 +19,7 @@ new api, execute, rounds, openRound, initial, change, settle, market, price, sav
     }
   } |
   contract initial(@hour, ret) = {
-    ret!({"registration": "wallet-v1", "players": {}, "next": 1, "fills": {}, "fillCount": 0, "volume": 0n,
+    ret!({"registration": "wallet-v1", "amountType": "BigInt", "players": {}, "next": 1, "fills": {}, "fillCount": 0, "volume": 0n,
       "demand": {"minute": -1, "used": 0n, "budget": 204000n, "retired": 0n},
       "auctions": {"0": {"seller": "", "initial": 160n, "quantity": 160n, "sold": 0n,
       "start": hour * 3600, "end": (hour + 1) * 3600, "high": 1000n, "low": 600n}}})
@@ -95,62 +95,66 @@ new api, execute, rounds, openRound, initial, change, settle, market, price, sav
   } |
   contract market(@op, @args, @id, @p, @r, @now, @end, ret) = {
     match (op, args) {
-      ("sell", (qty /\ BigInt, high /\ BigInt, low /\ BigInt, seconds /\ Int)) => {
-        if ((qty > 0n) and (qty <= p.get("lots")) and (low > 0n) and (high >= low)
-            and (seconds > 0) and (seconds <= end - now)) {
-          match "${n}" %% {"n": r.get("next")} {
-            key => {
-              match {"seller": id, "initial": qty, "quantity": qty, "sold": 0n, "start": now, "end": now + seconds,
-                     "high": high, "low": low} {
-                a => matchBid!(r.set("next", r.get("next") + 1)
-                  .set("auctions", r.get("auctions").set(key, a))
-                  .set("players", r.get("players").set(id, p.set("lots", p.get("lots") - qty))),
-                  key, now, true, *ret)
+      ("sell", (quantity /\ BigInt, startPrice /\ BigInt, floorPrice /\ BigInt, seconds /\ Int)) => {
+        match (quantity.toBigInt(), startPrice.toBigInt(), floorPrice.toBigInt()) { (qty, high, low) => {
+          if ((qty > 0n) and (qty <= p.get("lots")) and (low > 0n) and (high >= low)
+              and (seconds > 0) and (seconds <= end - now)) {
+            match "${n}" %% {"n": r.get("next")} {
+              key => {
+                match {"seller": id, "initial": qty, "quantity": qty, "sold": 0n, "start": now, "end": now + seconds,
+                       "high": high, "low": low} {
+                  a => matchBid!(r.set("next", r.get("next") + 1)
+                    .set("auctions", r.get("auctions").set(key, a))
+                    .set("players", r.get("players").set(id, p.set("lots", p.get("lots") - qty))),
+                    key, now, true, *ret)
+                }
               }
             }
-          }
-        } else { ret!((r, "Invalid listing quantity, prices or duration")) }
+          } else { ret!((r, "Invalid listing quantity, prices or duration")) }
+        } }
       }
-      ("buy", (key /\ String, qty /\ BigInt, limit /\ BigInt)) => {
-        match r.get("auctions").get(key) {
-          Nil => ret!((r, "Unknown auction"))
-          a => {
-            if ((qty > 0n) and (qty <= a.get("quantity")) and (now >= a.get("start"))
-                and (now < a.get("end")) and (id != a.get("seller"))) {
-              new quote in {
-                price!(a, now, *quote) |
-                for (@unit <- quote) {
-                  match unit * qty {
-                    cost => {
-                      if ((cost <= limit) and (cost <= p.get("cash"))) {
-                        match r.get("players").set(id, p.set("cash", p.get("cash") - cost)
-                                                        .set("lots", p.get("lots") + qty)
-                                                        .set("buys", p.get("buys") + 1)) {
-                          buyers => {
-                            new paid in {
-                              match a.get("seller") {
-                                "" => paid!(buyers)
-                                seller => paid!(buyers.set(seller, buyers.get(seller)
-                                  .set("cash", buyers.get(seller).get("cash") + cost)
-                                  .set("sales", buyers.get(seller).get("sales") + 1)))
-                              } |
-                              for (@players <- paid) {
-                                new filled in {
-                                  recordFill!(r.set("players", players), key, id, qty, unit, now, *filled) |
-                                  for (@next <- filled) { ret!((next, "ok")) }
+      ("buy", (key /\ String, quantity /\ BigInt, maxPayment /\ BigInt)) => {
+        match (quantity.toBigInt(), maxPayment.toBigInt()) { (qty, limit) => {
+          match r.get("auctions").get(key) {
+            Nil => ret!((r, "Unknown auction"))
+            a => {
+              if ((qty > 0n) and (qty <= a.get("quantity")) and (now >= a.get("start"))
+                  and (now < a.get("end")) and (id != a.get("seller"))) {
+                new quote in {
+                  price!(a, now, *quote) |
+                  for (@unit <- quote) {
+                    match unit * qty {
+                      cost => {
+                        if ((cost <= limit) and (cost <= p.get("cash"))) {
+                          match r.get("players").set(id, p.set("cash", p.get("cash") - cost)
+                                                          .set("lots", p.get("lots") + qty)
+                                                          .set("buys", p.get("buys") + 1)) {
+                            buyers => {
+                              new paid in {
+                                match a.get("seller") {
+                                  "" => paid!(buyers)
+                                  seller => paid!(buyers.set(seller, buyers.get(seller)
+                                    .set("cash", buyers.get(seller).get("cash") + cost)
+                                    .set("sales", buyers.get(seller).get("sales") + 1)))
+                                } |
+                                for (@players <- paid) {
+                                  new filled in {
+                                    recordFill!(r.set("players", players), key, id, qty, unit, now, *filled) |
+                                    for (@next <- filled) { ret!((next, "ok")) }
+                                  }
                                 }
                               }
                             }
                           }
-                        }
-                      } else { ret!((r, "Price exceeds balance or maximum payment")) }
+                        } else { ret!((r, "Price exceeds balance or maximum payment")) }
+                      }
                     }
                   }
                 }
-              }
-            } else { ret!((r, "Auction closed, insufficient inventory or self purchase")) }
+              } else { ret!((r, "Auction closed, insufficient inventory or self purchase")) }
+            }
           }
-        }
+        } }
       }
       ("fill-demand", key) => { matchBid!(r, key, now, false, *ret) }
       ("cancel", key) => {
@@ -188,23 +192,25 @@ new api, execute, rounds, openRound, initial, change, settle, market, price, sav
             match (op, args) {
               ("claim", _) => savePlayer!(r, id, p.set("cash", p.get("cash") + p.get("pending"))
                 .set("pending", 0n), *ret)
-              (method, (asset /\ String, qty /\ BigInt)) => {
-                if (((method == "stake") or (method == "unstake")) and
-                    ((asset == "STBL") or (asset == "LOT")) and (qty > 0n)) {
-                  new fields in {
-                    match (asset, method) {
-                      ("STBL", "stake") => fields!(("cash", "staked"))
-                      ("STBL", "unstake") => fields!(("staked", "cash"))
-                      ("LOT", "stake") => fields!(("lots", "lockedLots"))
-                      ("LOT", "unstake") => fields!(("lockedLots", "lots"))
-                    } |
-                    for (@(src, dst) <- fields) {
-                      if (qty <= p.get(src)) {
-                        savePlayer!(r, id, p.set(src, p.get(src) - qty).set(dst, p.get(dst) + qty), *ret)
-                      } else { ret!((r, "Insufficient balance")) }
+              (method, (asset /\ String, quantity /\ BigInt)) => {
+                match quantity.toBigInt() { qty => {
+                  if (((method == "stake") or (method == "unstake")) and
+                      ((asset == "STBL") or (asset == "LOT")) and (qty > 0n)) {
+                    new fields in {
+                      match (asset, method) {
+                        ("STBL", "stake") => fields!(("cash", "staked"))
+                        ("STBL", "unstake") => fields!(("staked", "cash"))
+                        ("LOT", "stake") => fields!(("lots", "lockedLots"))
+                        ("LOT", "unstake") => fields!(("lockedLots", "lots"))
+                      } |
+                      for (@(src, dst) <- fields) {
+                        if (qty <= p.get(src)) {
+                          savePlayer!(r, id, p.set(src, p.get(src) - qty).set(dst, p.get(dst) + qty), *ret)
+                        } else { ret!((r, "Insufficient balance")) }
+                      }
                     }
-                  }
-                } else { ret!((r, "Invalid stake")) }
+                  } else { ret!((r, "Invalid stake")) }
+                } }
               }
               _ => market!(op, args, id, p, r, now, end, *ret)
             }

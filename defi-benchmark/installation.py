@@ -15,7 +15,7 @@ from omega_chain_deploy import ASI_TESTNET_GENESIS, ASI_TESTNET_VALIDATOR, Deplo
 
 CONTRACT = Path(__file__).parent / "contracts" / "benchmark.rho"
 # Hive's program digest covers Python and the UI lock. Bind the deployed Rholang to that release too.
-CONTRACT_SHA256 = "3a4a11b70a964d9bf9e8a50c2912f2aec62cb9cc926481c5cf7ab7f4cac802de"
+CONTRACT_SHA256 = "f759c25b9de23cedae2d10fbdf6f2be6e4d2bf4da4a04e234ce288286af9d2b6"
 LEGACY_SHA256 = "75603cee1d7852fb4979a429fdc30b25fc970e78959a97fadac21777de7bfb1e"
 WALLET_REGISTRATION = "wallet-v1"
 PUBLIC = re.compile(r"04[0-9a-f]{128}")
@@ -63,8 +63,7 @@ def on_network(profile):
     if profile is None:
         yield
         return
-    node = Deployer(network=profile.chain, shard=profile.shard,
-                    observer_url=profile.observer, deploy_url=profile.validator)
+    node = Deployer(wallet_profile=profile)
     # Use legacy host journals/URI overrides only for the original connection.
     # Comparing to the environment directly also lets a valid profile repair a broken host config.
     def host_url(key, default):
@@ -144,7 +143,26 @@ def check_genesis(*, writer=False, discover=False):
 def directory():
     root = Path(os.getenv("HIVE_DATA_DIR") or Path.home() / ".omegadots/hive") / "defi-benchmark"
     genesis = pinned_genesis()
-    return root / "shards" / genesis if genesis else root
+    if not genesis:
+        return root
+    shard = root / "shards" / genesis
+    chain = identity()
+    # Older pinned installations kept one journal directly under the genesis.
+    # A devnet cloned from that genesis can have a different network or shard ID.
+    try:
+        previous = json.loads((shard / "installation.json").read_bytes())
+    except FileNotFoundError:
+        pass
+    else:
+        if not isinstance(previous, dict) or not isinstance(previous.get("chain"), dict):
+            raise ValueError("Invalid benchmark installation journal.")
+        if previous["chain"] == chain:
+            return shard
+        if previous["chain"].get("genesis") != genesis or not all(
+                isinstance(previous["chain"].get(field), str) for field in ("network", "shard")):
+            raise ValueError("Invalid chain identity in the benchmark installation journal.")
+    suffix = hashlib.sha256(json.dumps([chain["network"], chain["shard"]]).encode()).hexdigest()
+    return shard / suffix
 
 
 @contextmanager
@@ -332,16 +350,19 @@ def create_signer():
     return {"status": "done", "message": "The host signing wallet is ready."}
 
 
-def prepare_contract_deploy(ctx, writer, term, *, fallback, required):
+def prepare_contract_deploy(ctx, writer, term, *, fallback, required, operator_network=None):
     """Keep the confirmed signer and contract network bound to the same deploy."""
     if ctx is not None:
         try:
-            from omega_chain_wallet.deploy import prepare_deploy
+            import omega_chain_wallet.deploy as wallet_deploy
         except ModuleNotFoundError as exc:
             if exc.name not in ("omega_chain_wallet", "omega_chain_wallet.deploy"):
                 raise
         else:
-            return prepare_deploy(ctx, writer, term, fallback=fallback, required=required, owner_only=True)
+            if operator_network is not None and hasattr(wallet_deploy, "prepare_operator_deploy"):
+                return wallet_deploy.prepare_operator_deploy(ctx, writer, term, network=operator_network,
+                                                             fallback=fallback, required=required, owner_only=True)
+            return wallet_deploy.prepare_deploy(ctx, writer, term, fallback=fallback, required=required, owner_only=True)
     # The host CLI has no Hive actor. Older hosts also support a standalone signer file.
     if fallback and required and fallback.lower() != required.lower():
         raise ValueError("A dedicated seat requires its Hive wallet assignment.")
@@ -351,13 +372,32 @@ def prepare_contract_deploy(ctx, writer, term, *, fallback, required):
     return signed
 
 
-def contract_source(delegates=None):
+def deployment_amount_type():
+    # Some Rholang compilers support BigInt arithmetic but parse BigInt in a
+    # pattern as a variable binding. Test the matcher in a finalized snapshot.
+    result = observer().query('new out in { out!((1n matches BigInt, "" matches BigInt)) }')
+    expr = result["expr"]
+    if len(expr) == 1:
+        matched = decode(expr[0])
+        if isinstance(matched, list) and len(matched) == 2 and matched[0] is True and type(matched[1]) is bool:
+            return "Int" if matched[1] else "BigInt"
+    raise ValueError("The observer could not verify the benchmark's numeric argument types.")
+
+
+def contract_source(delegates=None, *, amount_type="BigInt"):
     legacy = delegates is not None
     source = (CONTRACT.with_name("benchmark-v0.7.rho") if legacy else CONTRACT).read_bytes()
     if hashlib.sha256(source).hexdigest() != (LEGACY_SHA256 if legacy else CONTRACT_SHA256):
         raise ValueError("The bundled Rholang contract differs from the reviewed release.")
     if not legacy:
-        return source.decode()
+        term = source.decode()
+        if amount_type == "Int":
+            # Only the public argument patterns and their advertised type vary.
+            # The contract converts validated inputs before doing BigInt arithmetic.
+            return term.replace(r"/\ BigInt", r"/\ Int").replace('"amountType": "BigInt"', '"amountType": "Int"')
+        if amount_type != "BigInt":
+            raise ValueError("Unsupported benchmark amount type.")
+        return term
     if not isinstance(delegates, dict) or any(
         not MIND_ID.fullmatch(mind) or not PUBLIC.fullmatch(key) for mind, key in delegates.items()
     ):
@@ -371,7 +411,7 @@ def contract_source(delegates=None):
     return term.replace(marker, "/* wallet delegates */ " + json.dumps(delegates, sort_keys=True))
 
 
-def install(params, *, ctx=None, replay=False, root=None, delegates=None, expected_owner=None):
+def install(params, *, ctx=None, replay=False, root=None, delegates=None, expected_owner=None, operator_network=None):
     with exclusive(root):
         check_genesis(writer=True)
         state = read(root)
@@ -392,9 +432,11 @@ def install(params, *, ctx=None, replay=False, root=None, delegates=None, expect
             selected = params.get("signer")
             if selected not in signer_entries(getattr(ctx, "swarm_id", None)):
                 raise ValueError("Refresh and select an available signer for this swarm.")
-            source = contract_source(delegates)
+            amount_type = deployment_amount_type() if delegates is None else "BigInt"
+            source = contract_source(delegates, amount_type=amount_type)
             selected_key = None if selected == "host" else selected
-            signed = prepare_contract_deploy(ctx, writer, source, fallback=selected_key, required=expected_owner or selected_key)
+            signed = prepare_contract_deploy(ctx, writer, source, fallback=selected_key,
+                                             required=expected_owner or selected_key, operator_network=operator_network)
             public = signed["deployer"]
             funds = account(public)
             fee = signed["data"]["phloLimit"] * int(signed["data"]["phloPrice"])
@@ -407,6 +449,7 @@ def install(params, *, ctx=None, replay=False, root=None, delegates=None, expect
                      "delegates": delegates or {}}
             if delegates is None:
                 state["registration"] = WALLET_REGISTRATION
+                state["amountType"] = amount_type
             save(state, root)
         try:
             writer.submit(signed)

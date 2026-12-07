@@ -58,7 +58,8 @@ def prepare_next_round(seats):
 
 def next_round_upgrade(plan_id=None):
     active = current_installation()
-    source = plan_id or installation.CONTRACT_SHA256
+    source = plan_id or hashlib.sha256(installation.contract_source(
+        amount_type=installation.deployment_amount_type()).encode()).hexdigest()
     if not installation.GENESIS.fullmatch(source):
         raise ValueError("Use the full release hash printed during preparation.")
     stage = installation.directory() / "releases" / source
@@ -116,6 +117,8 @@ def next_round_upgrade(plan_id=None):
         market = {"from_round": hour, "uri": new["uri"], "id": new["id"], "source": source, "delegates": delegates}
         if "registration" in new:
             market["registration"] = new["registration"]
+        if "amountType" in new:
+            market["amountType"] = new["amountType"]
         markets.append(market)
         installation.save(state)
     print(f"Round {hour} and later use {new['uri']}. Previous rounds keep their original contract.")
@@ -146,7 +149,7 @@ def main():
     client = Deployer()
     deploy_id = args.resume
     if not deploy_id:
-        signed = client.prepare(installation.contract_source())
+        signed = client.prepare(installation.contract_source(amount_type=installation.deployment_amount_type()))
         deploy_id = signed["signature"]
         print(f"Installation deploy {deploy_id}", flush=True)
         client.submit(signed)

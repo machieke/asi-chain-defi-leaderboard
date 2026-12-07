@@ -46,6 +46,11 @@ class WalletAssignmentTests(unittest.TestCase):
         self.enterContext(patch.object(program.installation, "account", return_value={"balance": "5000000"}))
         # No external nodes. Give distinct shards distinct finalized genesis blocks.
         self.enterContext(patch.object(ObserverClient, "status", return_value={"isReady": True}))
+        def probe(client, term, **kw):
+            self.assertIn('matches BigInt', term)
+            return {"expr": [{"ExprTuple": {"data": [{"ExprBool": {"data": True}},
+                {"ExprBool": {"data": client.network_id == "sfi-testnet"}}]}}]}
+        self.enterContext(patch.object(ObserverClient, "query", autospec=True, side_effect=probe))
         self.enterContext(patch.object(program.installation, "genesis_header",
             side_effect=lambda http, base, shard: "a" * 64 if shard == "test" else "b" * 64))
         self.submissions = []
@@ -53,7 +58,9 @@ class WalletAssignmentTests(unittest.TestCase):
 
     def transport(self, writer, path, payload=None):
         if path == "status":
-            return {"isReady": True, "isReadOnly": False, "networkId": writer.network, "shardId": writer.shard, "minPhloPrice": "1"}
+            return {"isReady": True, "isReadOnly": False, "isValidator": True,
+                    "networkId": writer.network, "shardId": writer.shard,
+                    "minPhloPrice": 1 if writer.network == "sfi-testnet" else "1"}
         if path == "last-finalized-block?view=summary":
             return {"blockNumber": 42}
         if path == "deploy":
@@ -224,6 +231,39 @@ class WalletAssignmentTests(unittest.TestCase):
         self.assertEqual(self.act(self.mind, "register", {"round": 100})["status"], "refused")
         self.assertEqual(len(self.submissions), 2)
 
+    def test_sfi_confirm_uses_selected_network_and_assigned_signer(self):
+        sfi = self.profile("SFI devnet", chain="sfi-testnet", shard="root",
+                           observer="http://3.68.98.65:83", validator="http://3.68.98.65:80/validator")
+        self.assign(None, self.owner, "host")
+        revision = self.wallet.assignments("alpha").revision
+        focus = "network:" + sfi + "|setup:"
+        item = program.view(self.operator, focus, "unfold")["items"][0]
+        self.assertEqual(item["setup"]["selected"], self.owner)
+        params = dict(self.confirm, network=sfi, network_scope=item["walletNetworks"]["scope"])
+        self.assertEqual(self.act(self.mind, "deploy-benchmark", params)["status"], "refused")
+        self.assertEqual(self.act(self.operator, "deploy-benchmark", dict(params, signer=self.other))["status"], "refused")
+        result = self.act(self.operator, "deploy-benchmark", params)
+        self.assertEqual(result["status"], "started", result)
+        [(endpoint, signed)] = self.submissions
+        self.assertEqual((endpoint, signed["data"]["shardId"], signed["deployer"]),
+                         ("http://3.68.98.65:80", "root", self.owner))
+        self.assertEqual(self.wallet.assignments("alpha").revision, revision)
+        self.assertEqual(program.installation.read(), {})
+        self.assertEqual(self.wallet.selection_for_context(self.mind)[1], self.wallet.networks()["host"])
+        self.assertIs(type(signed["data"]["phloPrice"]), int)
+        self.assertNotIn(r"/\ BigInt", signed["data"]["term"])
+        self.assertIn('"amountType": "Int"', signed["data"]["term"])
+        self.assign(None, self.owner, sfi)
+        with patch.object(Deployer, "receipt", return_value={"state": "committed", "value": "rho:id:" + "c"*54}):
+            for action, args, expected in [
+                ("stake", {"asset":"STBL", "amount":"10"}, '("STBL", 10000)'),
+                ("buy", {"auction":0, "quantity":1, "max_payment":"1"}, '("0", 1, 1000)'),
+                ("sell", {"quantity":1, "start_price":"2", "floor_price":"1", "seconds":60}, '(1, 2000, 1000, 60)'),
+            ]:
+                result = self.act(self.mind, action, {"round": 100, **args})
+                self.assertEqual(result["status"], "started", result)
+                self.assertIn(expected, self.submissions[-1][1]["data"]["term"])
+
     def test_operator_picker_scopes_views_deployment_and_recovery(self):
         profile = self.profile("Second network", shard="elsewhere", validator="http://127.0.0.1:41413")
         focus = "network:" + profile + "|round:current:1"
@@ -256,6 +296,36 @@ class WalletAssignmentTests(unittest.TestCase):
         [(endpoint, signed)] = self.submissions
         self.assertEqual((endpoint, signed["data"]["shardId"]), ("http://127.0.0.1:41413", "elsewhere"))
 
+    def test_deployments_on_custom_wallet_networks_coexist(self):
+        setup = program.installation
+        self.assign(None, self.owner, "host")
+        revision = self.wallet.assignments("alpha").revision
+        profiles = {}
+        for chain, letter in (("luna", "c"), ("nova", "d")):
+            base = f"https://rpc.example.org/{chain}"
+            key = self.profile(chain, chain=chain, shard="root", observer=base + "/read/api", validator=base + "/write")
+            profiles[key] = (base, "rho:id:" + letter * 54)
+
+        # Clones may share genesis and shard while advertising different network IDs.
+        with patch.object(setup, "genesis_header", return_value="b" * 64):
+            params = {}
+            for key, (base, _) in profiles.items():
+                item = program.view(self.operator, "network:" + key + "|setup:", "unfold")["items"][0]
+                params[key] = dict(self.confirm, network=key, network_scope=item["walletNetworks"]["scope"])
+                result = self.act(self.operator, "deploy-benchmark", params[key])
+                self.assertEqual(result["status"], "started", result)
+                self.assertEqual(self.submissions[-1][0], base + "/write")
+            receipts = {tx["signature"]: uri for (_, tx), (_, uri) in zip(self.submissions, profiles.values(), strict=True)}
+            for key, (base, uri) in profiles.items():
+                with setup.on_network(self.wallet.networks()[key]):
+                    self.assertEqual(setup.observer().observer, base + "/read")
+                    with patch.object(Deployer, "receipt", side_effect=lambda tx: {"state": "committed", "value": receipts[tx]}):
+                        self.assertEqual(setup.reconcile()["uri"], uri)
+                self.assertEqual(self.act(self.operator, "deploy-benchmark", params[key])["status"], "done")
+        self.assertEqual(len(self.submissions), 2)
+        self.assertEqual(self.wallet.assignments("alpha").revision, revision)
+        self.assertEqual(setup.read(), {})
+
     def test_picker_does_not_accept_endpoints_or_disclose_the_catalog_to_minds(self):
         unknown = program.view(self.operator, "network:https://bad.invalid|orbit:current", "unfold")["items"][0]
         self.assertIn("unavailable", unknown["summary"])
@@ -263,6 +333,20 @@ class WalletAssignmentTests(unittest.TestCase):
         result = program.view(self.mind, "network:host|round:current:1", "unfold")
         self.assertNotIn("walletNetworks", result["items"][0])
         self.assertEqual(self.act(self.mind, "deploy-benchmark", dict(self.confirm, network="host", network_scope="a"*64))["status"], "refused")
+
+    def test_existing_genesis_journal_is_reused_only_by_its_original_chain(self):
+        setup = program.installation
+        one = self.profile("First", chain="first", shard="root")
+        two = self.profile("Second", chain="second", shard="root")
+        with setup.on_network(self.wallet.networks()[one]):
+            legacy = setup.directory().parent
+            with setup.exclusive(legacy):
+                setup.save({"phase": "ready", "chain": setup.identity(), "uri": "rho:id:" + "c" * 54}, legacy)
+            self.assertEqual(setup.directory(), legacy)
+            self.assertEqual(setup.read()["phase"], "ready")
+        with setup.on_network(self.wallet.networks()[two]):
+            self.assertEqual(setup.directory().parent, legacy)
+            self.assertEqual(setup.read(), {})
 
     def test_profile_edit_changes_scope_while_another_view_keeps_its_connection(self):
         from concurrent.futures import ThreadPoolExecutor

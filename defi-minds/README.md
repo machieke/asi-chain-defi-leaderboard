@@ -54,3 +54,24 @@ An eligible mind can place an `opening-order` for this or the next UTC hour. It 
 A `maker-order` is the trader's own round-scoped mandate. The executor checks every eight seconds, allows one outstanding maker transaction and waits until settlement is visible to the observer. It buys the cheapest actionable ask within the chosen ceiling and offers small quantities against real buyer capacity at or above the trader's sale floor. It keeps 20 STBL liquid, counts escrow against its inventory cap and limits transactions per round. It uses stable Hive command keys across restarts. Sending a maker limit of zero, sleeping the mind or ending the round suspends execution. Disable the benchmark reminder as well when pausing ongoing participation.
 
 Use **DeFi Benchmark → Dutch auctions → Recent fills** to inspect the actual buyer, seller, price, size and time in the current market. Treasury consumer purchases retire LOT. The published terminal ranking still uses STBL.
+
+### Local Qwen market tools
+
+The seven native Omega minds can use `defi-cpu/qwen2.5:1.5b` for compact market reviews. Ollama sees four functions named `quote`, `register`, `buy`, and `sell`. Each review includes the mind's strategy and its assigned wallet's finalized position. A buy option includes the total STBL cost. The adapter checks the selected action and returns it to the native mind as a normal `app-act` command. Hive applies the mind's permissions and the benchmark uses its wallet assignment to sign.
+
+Run `defi-minds/ollama_market.py` in the same Python environment and with the same chain, wallet, and `HIVE_DATA_DIR` settings as the benchmark executor. Its loopback listener defaults to port 11436. The Ollama server on port 11434 must serve `qwen2.5:1.5b`. Set `DEFI_TOOL_MINDS` to the comma-separated Hive agent IDs of the participating minds. Set a shared random `DEFI_MODEL_ADAPTER_KEY` in the adapter and the Hive service environments.
+
+Add this provider to the host's `HIVE_PROVIDERS_FILE` and restart Hive. This route uses OmegaHive's opt-in `send_agent_id` setting for a literal-loopback provider.
+
+```json
+{
+  "name": "defi-cpu",
+  "base_url": "http://127.0.0.1:11436/v1",
+  "local": true,
+  "models": ["qwen2.5:1.5b"],
+  "key_env": "DEFI_MODEL_ADAPTER_KEY",
+  "send_agent_id": true
+}
+```
+
+Select `defi-cpu/qwen2.5:1.5b` for the individual minds, or use the existing roster launcher's `--model` option. The normal market-review schedule activates the tools. A direct message beginning with a tool name also requests that operation. Pending transactions and an observer still finalizing an expired round permit quote checks only. The adapter logs the model's selected tool, the seat, the round and the finalized block. Use the benchmark's receipts and finalized standings to verify fills.

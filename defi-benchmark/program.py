@@ -127,13 +127,13 @@ def snapshot(uri, hour, block_hash=None):
     return book
 
 
-def fetch_round(requested=None):
+def fetch_round(requested=None, *, read_snapshot=None):
     installation.check_genesis()
     block = installation.observer().finalized_block()
     ts = int(block["timestamp"]) // 1000
     current = ts // HOUR
     hour = current if requested is None else integer(requested, "Round", 0, current)
-    return hour, current, ts, block, snapshot(contract_uri(hour), hour, block["blockHash"])
+    return hour, current, ts, block, (read_snapshot or snapshot)(contract_uri(hour), hour, block["blockHash"])
 
 
 def assigned_public_key(ctx):
@@ -149,8 +149,8 @@ def assigned_public_key(ctx):
     return public
 
 
-def standings(requested=None, page=1, *, trader=None, ctx=None, orbit=False):
-    hour, current, ts, block, book = fetch_round(requested)
+def standings(requested=None, page=1, *, trader=None, ctx=None, orbit=False, read_snapshot=None):
+    hour, current, ts, block, book = fetch_round(requested, read_snapshot=read_snapshot)
     end = (hour + 1) * HOUR
     now = min(ts, end)
     players = []
@@ -322,7 +322,10 @@ def competition_view(ctx, focus, stage):
             "items": rows, "links": [], "notes": []}
 
 
-def action_args(op, p, actor):
+def action_args(op, p, actor, *, amount_type="BigInt"):
+    if amount_type not in ("BigInt", "Int"):
+        raise ValueError("This competition uses an unsupported amount type.")
+    suffix = "n" if amount_type == "BigInt" else ""
     if op == "register":
         name = str(actor.get("name") or actor["id"])
         # Preserve quotes, backslashes and Unicode without interpreting the label as source.
@@ -335,19 +338,19 @@ def action_args(op, p, actor):
         if asset not in ("STBL", "LOT"):
             raise ValueError("Choose STBL or LOT.")
         n = amount(p.get("amount")) if asset == "STBL" else integer(p.get("amount"), "LOT amount")
-        return f'("{asset}", {n}n)'
+        return f'("{asset}", {n}{suffix})'
     if op == "sell":
         qty = integer(p.get("quantity"), "Quantity")
         high, low = amount(p.get("start_price")), amount(p.get("floor_price"))
         if high < low:
             raise ValueError("Start price must be at least the floor price.")
         seconds = integer(p.get("seconds"), "Duration", maximum=HOUR)
-        return f"({qty}n, {high}n, {low}n, {seconds})"
+        return f"({qty}{suffix}, {high}{suffix}, {low}{suffix}, {seconds})"
     key = integer(p.get("auction"), "Auction", 0)
     if op in ("cancel", "fill-demand"):
         return f'"{key}"'
     qty = integer(p.get("quantity"), "Quantity")
-    return f'("{key}", {qty}n, {amount(p.get("max_payment"))}n)'
+    return f'("{key}", {qty}{suffix}, {amount(p.get("max_payment"))}{suffix})'
 
 
 def execute_term(uri, method, hour, mind, key, op, args):
@@ -368,11 +371,12 @@ def submit(ctx, op, params):
     hour = integer(params.get("round"), "Round", 0, 999999999)
     uri, release, installation_state = round_contract(hour)
     key = hashlib.sha256(command["idempotency_key"].encode()).hexdigest()
-    args = action_args(op, params, actor)
     writer = installation.deployer()
     installation.check_genesis(writer=True)
     # A joining Hive only needs the URI. Round zero advertises the same protocol as every other round.
-    policy = (release if installation_state else snapshot(uri, 0)).get("registration")
+    metadata = release if installation_state else snapshot(uri, 0)
+    policy = metadata.get("registration")
+    args = action_args(op, params, actor, amount_type=metadata.get("amountType", "BigInt"))
     if policy == installation.WALLET_REGISTRATION:
         public = assigned_public_key(ctx)
         from omega_chain_wallet.deploy import prepare_deploy
@@ -403,7 +407,7 @@ def submit(ctx, op, params):
             "message": "Submitted. Check receipt for the finalized contract result."}
 
 
-def perform(ctx, action, params):
+def perform(ctx, action, params, *, operator_network=None):
     if action in SETUP_ACTIONS:
         if not installation.operator(getattr(ctx, "actor", None)) or getattr(ctx, "read_only", False):
             raise ValueError("Only the local Hive operator can configure the benchmark.")
@@ -411,7 +415,8 @@ def perform(ctx, action, params):
             raise ValueError("Unexpected setup parameters.")
         if action == "create-signer":
             return installation.create_signer()
-        return installation.install(params, ctx=ctx, replay=action == "resume-deployment")
+        return installation.install(params, ctx=ctx, replay=action == "resume-deployment",
+                                    operator_network=operator_network)
     if action not in ACTIONS:
         raise ValueError("Unknown benchmark action.")
     allowed = set(ACTIONS[action][1]) | {"base_revision"}
@@ -504,6 +509,8 @@ def network_action(ctx, action, params):
             genesis = params.pop("genesis")
             if not isinstance(genesis, str) or not installation.GENESIS.fullmatch(genesis) or genesis != installation.pinned_genesis():
                 raise ValueError("The competition network changed. Request a fresh quote.")
+        if action == "deploy-benchmark" and choice != "auto":
+            return perform(ctx, action, params, operator_network=selected)
         return perform(ctx, action, params)
 
 

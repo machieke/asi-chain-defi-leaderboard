@@ -34,6 +34,8 @@ Sign the printed Rholang with your wallet on the specified chain before the UTC 
 
 The public entry point is `api!("walletExecute", *auth, hour, mindId, commandKey, operation, arguments, *out)`, where `auth` is the transaction’s `rho:system:deployerId`. Use the same signer and mind ID for later operations. Each new intent needs its own command key. Reuse that key for a retry of the same intent. Public reads use `api!("snapshot", hour, *out)`. The snapshot advertises `registration: "wallet-v1"`. Old deployments retain their original signer policies.
 
+For direct Rholang calls, the snapshot’s `amountType` selects the literal syntax for stake amounts, LOT quantities and prices. For example, 1 STBL is `1000` with `Int` and `1000n` with `BigInt`. Older wallet-v1 deployments that omit this field use `BigInt`. The Hive actions select the syntax automatically. Both formats use BigInt arithmetic for balances and rewards.
+
 ## Install on a local Hive
 
 ### Set up from the app
@@ -48,9 +50,11 @@ Swarms on the same chain and genesis share the benchmark installation. Hive save
 
 ### Signer and network assignments
 
-The **Network** selector in the dashboard header lists the profiles saved under **ASI:chain Wallet → Networks**. **Follow wallet** uses this swarm’s assigned network, falling back to the wallet’s default. Select a saved profile to inspect its competition or open its setup screen. The selection applies to this dashboard session. To move autonomous minds to that competition, set the network assignment for each participating swarm in Chain Wallet.
+The **Network** selector in the dashboard header lists the profiles saved under **ASI:chain Wallet → Networks**. **Follow wallet** uses this swarm’s assigned network, falling back to the wallet’s default. Select any saved operator profile to inspect its competition or deploy its contract. To add another ASI Chain–compatible network, use **Add network → Custom RPC network** in the wallet. Its profile appears in the benchmark on refresh. Each network, shard and genesis has its own installation. The selector only controls the current dashboard session. To move autonomous minds to that competition, set the network assignment for each participating swarm in Chain Wallet.
 
 The app resolves the observer, validator, chain ID, and shard ID together. An operator confirmation is bound to the displayed connection and genesis. Profiles for other chains use separate installation journals. To resume an interrupted installation, select its original network. The public testnet profile uses `ASItestnet / testnet`.
+
+For SFI, select **ASI:chain Wallet → Networks → Add network → SFI testnet**, enter a profile name and save. The preset uses chain `sfi-testnet`, shard `root`, observer `http://3.68.98.65:83` and validator `http://3.68.98.65:80`. In the benchmark dashboard, select the saved SFI profile and confirm **Deploy benchmark**. This installs the contract on SFI using the signer shown in setup, even when the swarm trades on another network. Setup checks the signer’s native balance on SFI. Autonomous trades continue to follow their wallet assignments.
 
 In **Apps → ASI:chain Wallet → Assignments**, set the swarm default and any per-mind overrides. With wallet 0.6, each field inherits independently. A mind can inherit the swarm signer and override the network, or vice versa. Open rounds require an effective wallet assignment. Legacy relay rounds can fall back to their installing signer. An unassigned network inherits the wallet default.
 
